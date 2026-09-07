@@ -1182,7 +1182,10 @@ def _analyze_xhs(url):
 
         title = str(detail.get("title") or detail.get("desc") or f"xhs_{note_id[:8]}")[:60]
         v = detail.get("video") or {}
-        has_video = bool(detail.get("type") == "video" or v.get("media") or v.get("url"))
+        # 与下载分支同判定：2026 新版视频笔记仅 video.media.stream{EF4~EF7} 有值，
+        # type 可能非 'video'，imageList(视频封面) 总存在——漏判会误报成图片帖
+        has_video = bool(detail.get("type") == "video" or (v.get("media") or {}).get("stream")
+                         or v.get("url") or v.get("media"))
 
         images = _xhs_image_urls(detail)
 
