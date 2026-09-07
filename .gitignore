@@ -66,3 +66,6 @@ t3*.png
 t4*.png
 ui_*.xml
 rebuild*.log
+tests/_douyin_*.py
+tests/_ixigua_*.py
+tests/_probe_*.py
