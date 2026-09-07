@@ -287,6 +287,15 @@ def _ixigua_4k(url, dl_dir, progress_callback=None):
 
         # ① 短链 302 拿最终页（含 item_id）
         page_url = _ixigua_shortlink_resolve(url)
+        # 落点判定：v.douyin.com 分享码可能是抖音（落点 /share/video/）也可能是西瓜
+        # （落点 /xg/video/）。抖音落点继续跑西瓜正则会把抖音 id 塞进 xg/video
+        # 下载到错误内容，必须在此分流，抖音交还调用方降级 yt-dlp 抖音路径
+        if "/share/video/" in page_url:
+            _ixigua_log("abort: not ixigua (is douyin)")
+            return None
+        if not ("xg/video" in page_url or "ixigua.com" in page_url):
+            _ixigua_log(f"abort: unknown landing: {page_url[:80]}")
+            return None
         m = re.search(r"/(?:xg/)?video/(\d{15,})", page_url)
         if not m:
             # 标准长链两种形态：ixigua.com/{id}（无 video/ 前缀）与 ixigua.com/video/{id}

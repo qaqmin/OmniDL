@@ -87,7 +87,10 @@ class LoginActivity : AppCompatActivity() {
     private fun getLoginUrl(platform: String): String = when (platform) {
         "bilibili" -> "https://passport.bilibili.com/login"
         "xiaohongshu" -> "https://www.xiaohongshu.com/login"
-        "douyin" -> "https://www.douyin.com"
+        // www.douyin.com PC 首页会被手机 WebView 重定向到下载引导页；
+        // www.douyin.com/login 会 302 到缺参报错接口。sso.douyin.com 是独立
+        // 登录页（实测 200，含 QRCode 登录组件，双 UA 均可用）
+        "douyin" -> "https://sso.douyin.com/"
         "weibo" -> "https://weibo.com/login.php"
         "kuaishou" -> "https://www.kuaishou.com"
         else -> "https://www.bilibili.com"
