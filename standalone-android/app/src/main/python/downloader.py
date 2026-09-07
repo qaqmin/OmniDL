@@ -1204,9 +1204,11 @@ def _analyze_xhs(url):
             "thumbnail": "", "ext": "mp4",
         }
         if has_video:
+            # 视频帖：只报视频信息。imageList 是视频封面图，若一并返回，
+            # 前端会按「有 images → 图片帖」显示（用户实测误判为图文）
             result["duration"] = v.get("duration", 0)
             result["formats_count"] = 1
-        if images:
+        elif images:
             result["images"] = images
             result["images_count"] = len(images)
             result["note_id"] = note_id  # for downloading
