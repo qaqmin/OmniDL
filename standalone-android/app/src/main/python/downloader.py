@@ -801,11 +801,13 @@ def download_video(url, progress_callback=None):
                 opts, progress_callback)
 
         elif "v.douyin.com" in domain:
-            # v.douyin.com 分享码既可能是抖音也可能是西瓜：先走西瓜管线 302 解析
-            # （解析出 /xg/video/ 即西瓜），失败再走抖音 WebView 直链，最后 yt-dlp
-            ixg = _ixigua_4k(url, dl_dir, progress_callback)
-            if ixg:
-                return ixg
+            # v.douyin.com 分享码既可能是抖音也可能是西瓜：先 302 展开按落点分流
+            # （落点含 xg/video 或 ixigua → 西瓜；否则一律按抖音处理）
+            page_url = _ixigua_shortlink_resolve(url)
+            if "xg/video" in page_url or "ixigua.com" in page_url:
+                ixg = _ixigua_4k(url, dl_dir, progress_callback)
+                if ixg:
+                    return ixg
             dy = _douyin_direct(url, dl_dir, progress_callback)
             if dy:
                 return dy
@@ -1317,7 +1319,7 @@ def detect_platform(url):
     url_lower = url.lower()
     platforms = {
         "bilibili": ["bilibili.com", "b23.tv"],
-        "ixigua": ["ixigua.com", "v.douyin.com"],
+        "ixigua": ["ixigua.com", "v.ixigua.com"],
         "youtube": ["youtube.com", "youtu.be"],
         "douyin": ["douyin.com", "iesdouyin.com", "tiktok.com"],
         "kuaishou": ["kuaishou.com"],
