@@ -501,9 +501,14 @@ class MainActivity : AppCompatActivity() {
         if (!tempFile.exists()) return tempPath
 
         try {
-            // 真实扩展名优先取临时文件自身（Python 端按图片类型命名），显示名兜底
+            // 真实扩展名优先取临时文件自身（Python 端按图片类型命名），显示名兜底；
+            // displayName 已含扩展名时不再追加，避免落盘 .mp4.mp4 双后缀
             val realExt = tempFile.extension.lowercase()
-            val nameWithType = if (realExt.isNotEmpty()) "$displayName.$realExt" else displayName
+            val nameWithType = if (realExt.isNotEmpty() && !displayName.endsWith(".$realExt", ignoreCase = true)) {
+                "$displayName.$realExt"
+            } else {
+                displayName
+            }
             val mimeType = when {
                 nameWithType.endsWith(".mp4") || nameWithType.endsWith(".mkv") || nameWithType.endsWith(".webm") -> "video/mp4"
                 nameWithType.endsWith(".jpg") || nameWithType.endsWith(".jpeg") -> "image/jpeg"

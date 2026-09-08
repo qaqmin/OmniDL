@@ -74,6 +74,27 @@ class LoginActivity : AppCompatActivity() {
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView, url: String) {
                     progressBar.visibility = View.GONE
+                    // 抖音：桌面版首页无独立登录页，登录入口是右上角「登录」按钮
+                    // 触发的弹窗组件。页面就绪后自动注入一次点击（幂等：仅未登录时）
+                    if (platform == "douyin") {
+                        view.evaluateJavascript(
+                            """
+                            (function(){
+                                try {
+                                    var els = document.querySelectorAll('button,a,div[role=button],span,div');
+                                    var el = null;
+                                    for (var i = 0; i < els.length; i++) {
+                                        var t = (els[i].innerText || '').trim();
+                                        if ((t === '登录' || t === '登陆') && els[i].offsetParent !== null) { el = els[i]; break; }
+                                    }
+                                    if (el) { el.click(); return 'clicked'; }
+                                    return 'not-found';
+                                } catch (e) { return 'err:' + e.message; }
+                            })()
+                            """.trimIndent(),
+                            null
+                        )
+                    }
                 }
             }
             webChromeClient = object : WebChromeClient() {
@@ -87,10 +108,11 @@ class LoginActivity : AppCompatActivity() {
     private fun getLoginUrl(platform: String): String = when (platform) {
         "bilibili" -> "https://passport.bilibili.com/login"
         "xiaohongshu" -> "https://www.xiaohongshu.com/login"
-        // www.douyin.com PC 首页会被手机 WebView 重定向到下载引导页；
-        // www.douyin.com/login 会 302 到缺参报错接口。sso.douyin.com 是独立
-        // 登录页（实测 200，含 QRCode 登录组件，双 UA 均可用）
-        "douyin" -> "https://sso.douyin.com/"
+        // douyin 无可用独立登录页（sso.douyin.com 移动端渲染为「下载APP/电脑版」
+        // 推广轮播页、/login 302 到缺参报错接口，均实测确认），改加载桌面版
+        // 首页，由 onPageFinished 注入 JS 自动点击右上角「登录」按钮弹出
+        // 登录弹窗（二维码/手机号表单）
+        "douyin" -> "https://www.douyin.com/?recommend=1"
         "weibo" -> "https://weibo.com/login.php"
         "kuaishou" -> "https://www.kuaishou.com"
         else -> "https://www.bilibili.com"
@@ -104,8 +126,8 @@ class LoginActivity : AppCompatActivity() {
     }
 
     private fun getPlatformUA(platform: String): String = when (platform) {
-        // 小红书用桌面UA，避免跳转App推广页
-        "xiaohongshu" -> "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
+        // 小红书/抖音用桌面UA：移动UA会被跳转App推广页/下载引导页
+        "xiaohongshu", "douyin" -> "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
         else -> "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Mobile Safari/537.36"
     }
 
