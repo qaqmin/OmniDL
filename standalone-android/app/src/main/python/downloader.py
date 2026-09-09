@@ -417,22 +417,30 @@ def _douyin_direct(url, dl_dir, progress_callback=None):
     try:
         import requests as req
 
-        # ① Kotlin WebView 渲染解析 → video_id
-        from com.min0777.universaldownloader import DouyinWebViewResolver
+        # ① video_id 提取：302 落点 URL 直提（share 页路径自带 /share/video/{id}/），
+        # 完全绕开 WebView 渲染——抖音风控已能识别自动化 WebView，resolve 25s 必败（Tester 99644f2 复验实锤）
         page_url = _ixigua_shortlink_resolve(url)  # v.douyin.com 短链先 302 展开（无风险，纯 302）
-        target = page_url if ("iesdouyin.com/share" in page_url or "iesdouyin.com/video" in page_url) else url
+        vid = None
+        m = re.search(r"/share/(?:video|note)/(\d{15,})", page_url) or re.search(r"/video/(\d{15,})", page_url)
+        if m:
+            vid = m.group(1)
+            _douyin_log(f"video_id from 302 url: {vid[:26]}...")
+        if not vid:
+            # 兜底：302 落点无 id（如口令式链接）才走 WebView 渲染
+            from com.min0777.universaldownloader import DouyinWebViewResolver
+            target = page_url if ("iesdouyin.com/share" in page_url or "iesdouyin.com/video" in page_url) else url
+            vid = DouyinWebViewResolver.resolve(target)
+            DouyinWebViewResolver.cleanup()
+            if not vid:
+                _douyin_log("abort: 302 no vid + resolver returned no video_id")
+                return None
+            _douyin_log(f"video_id from resolver: {vid[:26]}...")
         # 抖音风控升级：share 页/play 网关无 cookie 空响应（用户真机实测），带 WebView cookie 重试
         dy_cookie = _get_cookies("douyin.com") or ""
         base_headers = {"User-Agent": _DY_UA_PLAY}
         if dy_cookie:
             base_headers["Cookie"] = dy_cookie
             _douyin_log(f"cookie injected ({len(dy_cookie)}B)")
-        vid = DouyinWebViewResolver.resolve(target)
-        DouyinWebViewResolver.cleanup()
-        if not vid:
-            _douyin_log("abort: resolver returned no video_id")
-            return None
-        _douyin_log(f"video_id={vid[:26]}...")
 
         # ② play 网关 302 → 直链（ratio 阶梯：1080p 起步，服务端无高画源自动回落）
         direct = None
