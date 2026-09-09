@@ -33,6 +33,14 @@ def _get_cookies(domain):
         return ""
 
 
+def _douyin_ytdlp_opts(opts):
+    """抖音 yt-dlp 降级路径注入 WebView cookie（DouyinIE 要求 fresh cookies）"""
+    ck = _get_cookies("douyin.com") or ""
+    if ck:
+        opts["http_headers"] = dict(opts.get("http_headers") or {}, Cookie=ck)
+    return opts
+
+
 def _bili_cookie_value(name):
     """从 WebView cookie 存储取指定 B站 cookie 值"""
     c = _get_cookies("bilibili.com")
@@ -413,6 +421,12 @@ def _douyin_direct(url, dl_dir, progress_callback=None):
         from com.min0777.universaldownloader import DouyinWebViewResolver
         page_url = _ixigua_shortlink_resolve(url)  # v.douyin.com 短链先 302 展开（无风险，纯 302）
         target = page_url if ("iesdouyin.com/share" in page_url or "iesdouyin.com/video" in page_url) else url
+        # 抖音风控升级：share 页/play 网关无 cookie 空响应（用户真机实测），带 WebView cookie 重试
+        dy_cookie = _get_cookies("douyin.com") or ""
+        base_headers = {"User-Agent": _DY_UA_PLAY}
+        if dy_cookie:
+            base_headers["Cookie"] = dy_cookie
+            _douyin_log(f"cookie injected ({len(dy_cookie)}B)")
         vid = DouyinWebViewResolver.resolve(target)
         DouyinWebViewResolver.cleanup()
         if not vid:
@@ -424,7 +438,7 @@ def _douyin_direct(url, dl_dir, progress_callback=None):
         direct = None
         for ratio in ("1080p", "720p", "540p", "default"):
             api = f"https://www.iesdouyin.com/aweme/v1/play/?video_id={vid}&ratio={ratio}&line=0"
-            r2 = req.get(api, headers={"User-Agent": _DY_UA_PLAY}, allow_redirects=False, timeout=15)
+            r2 = req.get(api, headers=base_headers, allow_redirects=False, timeout=15)
             if r2.status_code in (301, 302, 303, 307, 308):
                 loc = r2.headers.get("Location") or ""
                 if loc.startswith("http"):
@@ -447,7 +461,7 @@ def _douyin_direct(url, dl_dir, progress_callback=None):
 
         # ③ 直下完整 MP4（UA 用 app 标识 + douyin Referer；实测 302 落点 HEAD 200）
         if not _requests_download_retry(direct, out_file,
-                                        {"User-Agent": _DY_UA_PLAY, "Referer": "https://www.douyin.com/"},
+                                        dict(base_headers, Referer="https://www.douyin.com/"),
                                         progress_cb=_cb):
             return None
         if progress_callback:
@@ -812,6 +826,7 @@ def download_video(url, progress_callback=None):
             if dy:
                 return dy
             # 抖音降级：走 yt-dlp DouyinIE（无 ffmpeg 时同样避免 bv*+ba 合并需求）
+            opts = _douyin_ytdlp_opts(opts)
             if has_ff:
                 opts["format"] = "bv*+ba/b"
             else:
@@ -825,6 +840,7 @@ def download_video(url, progress_callback=None):
             dy = _douyin_direct(url, dl_dir, progress_callback)
             if dy:
                 return dy
+            opts = _douyin_ytdlp_opts(opts)
             if has_ff:
                 opts["format"] = "bv*+ba/b"
             else:

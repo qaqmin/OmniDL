@@ -146,6 +146,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         addLog("URL提取失败，原文: $text")
+        if (text.contains("抖音")) {
+            addLog("提示: 抖音极速版口令可能不含链接，请用抖音App分享时选择「复制链接」或直接粘贴 v.douyin.com 链接")
+        }
         return text.trim()
     }
 
