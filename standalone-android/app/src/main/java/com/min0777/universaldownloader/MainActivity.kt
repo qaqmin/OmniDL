@@ -130,7 +130,10 @@ class MainActivity : AppCompatActivity() {
         val matches = urlRegex.findAll(text).toList()
         if (matches.isNotEmpty()) {
             // 取最长的匹配（通常是最完整的URL）
-            val best = matches.maxByOrNull { it.value.length }!!
+            var best = matches.maxByOrNull { it.value.length }!!.value
+            // 双URL粘连损坏（如 "…/ihttps://…/RNBho6T/"）：截取到第一个路径结尾
+            val secondHttp = best.indexOf("http", 8)
+            if (secondHttp > 0) best = best.substring(0, secondHttp).trimEnd('/', 'i')
             addLog("URL提取: ${best.value}")
             return best.value.trimEnd('.', ',', ';', '!', '?', ')', ']', '}', '"', '\'')
         }
