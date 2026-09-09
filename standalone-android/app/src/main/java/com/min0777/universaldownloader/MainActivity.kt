@@ -134,8 +134,8 @@ class MainActivity : AppCompatActivity() {
             // 双URL粘连损坏（如 "…/ihttps://…/RNBho6T/"）：截取到第一个路径结尾
             val secondHttp = best.indexOf("http", 8)
             if (secondHttp > 0) best = best.substring(0, secondHttp).trimEnd('/', 'i')
-            addLog("URL提取: ${best.value}")
-            return best.value.trimEnd('.', ',', ';', '!', '?', ')', ']', '}', '"', '\'')
+            addLog("URL提取: $best")
+            return best.trimEnd('.', ',', ';', '!', '?', ')', ']', '}', '"', '\'')
         }
 
         // 方式2: 找 http 开头的子串
