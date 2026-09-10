@@ -11,8 +11,8 @@ android {
         applicationId 'com.min0777.universaldownloader'
         minSdk 26
         targetSdk 34
-        versionCode 44
-        versionName 'ai.1.0.29'
+        versionCode 45
+        versionName 'ai.1.0.30'
 
         ndk {
             // ffmpeg-kit AAR 含4个ABI, packagingOptions 过滤后 APK 仅含这两个

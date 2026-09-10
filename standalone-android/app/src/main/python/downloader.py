@@ -382,13 +382,52 @@ def _ixigua_4k(url, dl_dir, progress_callback=None):
         return None
 
 
-# ========== 抖音专管线（Kotlin WebView 渲染解析 + play 网关直链） ==========
+# ========== 抖音专管线（302 落点提 id + ttwid 领 cookie + play 网关直链） ==========
 # 服务端 API 全被 Argus 拦（aweme/detail 需 a_bogus 签名），纯 Python 拿不到 video_id；
-# video_id 由 Kotlin DouyinWebViewResolver 在真渲染 WebView 里捕获（三路：play 请求 query /
-# douyinvod 媒体 URL / _ROUTER_DATA 轮询）。拿到 video_id 后走 aweme/v1/play 网关 302 直链
-# （无签名，UA 用 app 标识；ratio 阶梯 540p/720p/1080p 实测递增，2k/4k 接受但片源封顶 1080）。
+# 数字 aweme_id 从短链 302 落点 URL 直提（share 页路径自带 /share/video/{id}/），无签名无 WebView。
+# 关键：aweme/v1/play 网关只认 play_addr.uri 文件ID（形如 v0xx00fgi0000...），打数字 id 会 200 空响应；
+# uri 通过 share 页 HTML 内 _ROUTER_DATA 提取，而 share 页 data 需 ttwid cookie（ttwid.bytedance.com
+# 免签名领取，~127B，失败返回空串=空壳 data）。拿到 uri 后走 play 网关 302 直链
+# （UA 用 app 标识；ratio 阶梯 540p/720p/1080p 实测递增，2k/4k 接受但片源封顶 1080）。
 
 _DY_UA_PLAY = "com.ss.android.ugc.aweme/110101"
+_DY_UA_PAGE = _IXIGUA_UA_PAGE  # share 页用安卓 Chrome 移动 UA（与西瓜同款）
+
+
+def _douyin_ttwid():
+    """ttwid 免签名领取：POST ttwid.bytedance.com/union/register → Set-Cookie ttwid（失败返回空串）"""
+    try:
+        import requests as _req
+        r = _req.post(
+            "https://ttwid.bytedance.com/ttwid/union/register/",
+            json={
+                "region": "cn",
+                "aid": 1768,
+                "needFid": False,
+                "service": "www.iesdouyin.com",
+                "migrate_info": {"ticket": "", "source": "node"},
+                "cbUrlProtocol": "https",
+                "union": True,
+            },
+            timeout=15,
+        )
+        # requests 自动解析 Set-Cookie 进 cookiejar（App 内 Chaquopy 环境无 headers.raw，主路径走 cookies）
+        ttwid = ""
+        try:
+            ttwid = r.cookies.get("ttwid") or ""
+        except Exception:
+            pass
+        if not ttwid:
+            raw = getattr(r.headers, "raw", None) or []
+            for k, v in raw:
+                if k.decode() == "Set-Cookie" and v.decode().startswith("ttwid="):
+                    ttwid = v.decode().split(";")[0][len("ttwid="):]
+                    break
+        _douyin_log(f"ttwid: {'ok ' + str(len(ttwid)) + 'B' if ttwid else 'empty'}")
+        return ttwid
+    except Exception as e:
+        _douyin_log(f"ttwid exception: {type(e).__name__}: {str(e)[:150]}")
+        return ""
 
 
 def _douyin_log(msg):
@@ -435,18 +474,54 @@ def _douyin_direct(url, dl_dir, progress_callback=None):
                 _douyin_log("abort: 302 no vid + resolver returned no video_id")
                 return None
             _douyin_log(f"video_id from resolver: {vid[:26]}...")
-        # 抖音风控升级：share 页/play 网关无 cookie 空响应（用户真机实测），带 WebView cookie 重试
-        dy_cookie = _get_cookies("douyin.com") or ""
-        base_headers = {"User-Agent": _DY_UA_PLAY}
-        if dy_cookie:
-            base_headers["Cookie"] = dy_cookie
-            _douyin_log(f"cookie injected ({len(dy_cookie)}B)")
 
-        # ② play 网关 302 → 直链（ratio 阶梯：1080p 起步，服务端无高画源自动回落）
+        # ② share 页 _ROUTER_DATA 提 play_addr.uri（文件ID，play 网关唯一认的形态；
+        # 打数字 id 服务端 200 空响应=实机必现下载失败根因）。
+        # 无 ttwid 时 videoInfoRes 为空壳，ttwid 是钥匙（免签名领取，失败时页面仍可取只是无数据）
+        uri = None
+        title = ""
+        ttwid = _douyin_ttwid()
+        page_headers = {"User-Agent": _DY_UA_PAGE}
+        if ttwid:
+            page_headers["Cookie"] = f"ttwid={ttwid}"
+        share_url = f"https://www.iesdouyin.com/share/video/{vid}/"
+        r1 = req.get(share_url, headers=page_headers, timeout=20)
+        _douyin_log(f"share page: {r1.status_code}, {len(r1.text)}B, router_data={'yes' if '_ROUTER_DATA' in r1.text else 'no'}")
+        m_router = re.search(r"window\._ROUTER_DATA\s*=\s*(\{.*?\})\s*</script>", r1.text, re.S)
+        if m_router:
+            try:
+                router = json.loads(m_router.group(1))
+                loader = (router.get("loaderData") or {})
+                # key 是字面 "video_(id)/page"（"(id)" 为字面占位符，不含真实视频 id）
+                page_data = loader.get("video_(id)/page") or {}
+                item_list = ((page_data.get("videoInfoRes") or {}).get("item_list")) or []
+                # 校验 item 与请求的 aweme_id 一致（页面理论固定单条）
+                item = next((x for x in item_list if str(x.get("aweme_id")) == vid), item_list[0] if item_list else None)
+                if item:
+                    play_addr = (item.get("video") or {}).get("play_addr") or {}
+                    uri = play_addr.get("uri") or ""
+                    title = (item.get("desc") or "").strip()
+                    _douyin_log(f"uri from _ROUTER_DATA: {uri[:30]}... desc={title[:20]}")
+                else:
+                    _douyin_log("router data ok but item_list empty (ttwid rejected?)")
+            except Exception as e:
+                _douyin_log(f"router parse fail: {type(e).__name__}: {str(e)[:150]}")
+        else:
+            _douyin_log("no _ROUTER_DATA in share page html")
+        if not uri:
+            _douyin_log("abort: no play_addr.uri (gateway rejects numeric id)")
+            return None
+
+        # ③ play 网关 302 → 直链（video_id 传 uri 文件ID；ratio 阶梯：1080p 起步）
+        play_headers = {"User-Agent": _DY_UA_PLAY}
+        dy_cookie = _get_cookies("douyin.com") or ""
+        if dy_cookie:
+            play_headers["Cookie"] = dy_cookie
+            _douyin_log(f"cookie injected ({len(dy_cookie)}B)")
         direct = None
         for ratio in ("1080p", "720p", "540p", "default"):
-            api = f"https://www.iesdouyin.com/aweme/v1/play/?video_id={vid}&ratio={ratio}&line=0"
-            r2 = req.get(api, headers=base_headers, allow_redirects=False, timeout=15)
+            api = f"https://www.iesdouyin.com/aweme/v1/play/?video_id={uri}&ratio={ratio}&line=0"
+            r2 = req.get(api, headers=play_headers, allow_redirects=False, timeout=15)
             if r2.status_code in (301, 302, 303, 307, 308):
                 loc = r2.headers.get("Location") or ""
                 if loc.startswith("http"):
@@ -457,7 +532,7 @@ def _douyin_direct(url, dl_dir, progress_callback=None):
             _douyin_log("abort: play gateway no redirect on all ratios")
             return None
 
-        safe_title = f"dy_{vid[:26]}"
+        safe_title = re.sub(r'[\\/:*?"<>|\s]+', "_", (title or f"dy_{vid[:26]}"))[:40] or f"dy_{vid[:26]}"
         out_file = os.path.join(dl_dir, f"UD_{safe_title}.mp4")
 
         def _cb(done, total):
@@ -467,9 +542,9 @@ def _douyin_direct(url, dl_dir, progress_callback=None):
                 except Exception:
                     pass
 
-        # ③ 直下完整 MP4（UA 用 app 标识 + douyin Referer；实测 302 落点 HEAD 200）
+        # ④ 直下完整 MP4（UA 用 app 标识 + douyin Referer）
         if not _requests_download_retry(direct, out_file,
-                                        dict(base_headers, Referer="https://www.douyin.com/"),
+                                        dict(play_headers, Referer="https://www.douyin.com/"),
                                         progress_cb=_cb):
             return None
         if progress_callback:
