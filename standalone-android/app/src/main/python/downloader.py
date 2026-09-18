@@ -247,6 +247,284 @@ def _bili_4k(url, dl_dir, progress_callback=None):
         return None  # 任何异常 → 降级回 yt-dlp 旧路径
 
 
+# ========== 91porna 专管线（纯 Python，双层 packer + HLS/AES-128） ==========
+# 详情页(video_key=N) → 尾部 inline script 为 Dean Edwards packer 混淆
+# → 解包取 /index/detail_play?...&u=<加密串>&t=<now/2100> → 返回第二层 packer
+# → 解包取 m3u8 直链(yd-hls.*.cn, 带 auth_key) → AES-128 加密 ts 分片(key/IV 在 m3u8 内)
+# → 解密 concat → ffmpeg/FFmpegKit remux MP4。无需登录/无需额外请求头。
+
+_PORNA_UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Mobile Safari/537.36"
+_B62 = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+
+def _porna_log(msg):
+    try:
+        print(f"[porna] {msg}", flush=True)
+    except Exception:
+        pass
+
+
+def _porna_unpack(source):
+    """Dean Edwards packer 解包：eval(function(p,a,c,k,e,d){...})('PAYLOAD',radix,count,'KEYS'.split('|'),0,{}))
+    纯 Python 实现，返回解包后的 JS；非 packer 输入原样返回。
+    注意：payload/keys 需按「end 标记往前定位」解析——naive 的 .*? 会跨多个 packer 错位。"""
+    end = source.rfind(".split('|'),0,{}))")
+    if end < 0:
+        return None
+    seg = source[max(0, end - 15000):end]
+    mm = list(re.finditer(r"',(\d+),(\d+),'", seg))
+    if not mm:
+        return None
+    radix = int(mm[-1].group(1))
+    keys = seg[mm[-1].end():]
+    payload = seg[:mm[-1].start()]
+    ps = payload.rfind("}('")
+    if ps < 0:
+        return None
+    payload = payload[ps + 3:]
+    def _e(c):
+        return ('' if c < radix else _e(c // radix)) + (
+            _B62[c % radix] if c % radix < 36 else chr(c % radix + 29))
+    k = keys.split('|')
+    d = {_e(i): (k[i] or _e(i)) for i in range(len(k))}
+    return re.sub(r'\b\w+\b', lambda m: d.get(m.group(0), m.group(0)), payload)
+
+
+def _porna_get(url, referer=None, tries=3):
+    """GET 带重试（站点 SSL EOF 属瞬态抖动），返回 text 或 None"""
+    import requests as req
+    import time
+    headers = {"User-Agent": _PORNA_UA, "Accept-Language": "zh-CN,zh;q=0.9"}
+    if referer:
+        headers["Referer"] = referer
+    for i in range(tries):
+        try:
+            r = req.get(url, headers=headers, timeout=20, verify=False)
+            if r.status_code == 200:
+                return r.text
+            _porna_log(f"get {i+1}/{tries}: HTTP {r.status_code}")
+        except Exception as e:
+            _porna_log(f"get {i+1}/{tries} failed: {type(e).__name__}: {str(e)[:100]}")
+        time.sleep(1.5)
+    return None
+
+
+def _porna_detail_page(url):
+    """详情页 403 时先访问首页预热再重试（首页 200 后同 session 详情页即通）"""
+    import requests as req
+    headers = {"User-Agent": _PORNA_UA, "Referer": "https://91porna.com/"}
+    r = req.get(url, headers=headers, timeout=20, verify=False)
+    if r.status_code == 200:
+        return r.text
+    # 预热：首页 + 详情页同 session 重试
+    s = req.Session()
+    s.verify = False
+    s.headers.update({"User-Agent": _PORNA_UA, "Referer": "https://91porna.com/"})
+    s.get("https://91porna.com/", timeout=20)
+    r2 = s.get(url, timeout=20)
+    return r2.text if r2.status_code == 200 else None
+
+
+def _porna_extract_play_js(detail_html, detail_url):
+    """从详情页解第一层 packer，拿 detail_play 接口 URL"""
+    # video_key 详情页尾部 inline script 含 document.write("<script src=\"/index/detail_play?...\")
+    # 加密 u 参数在第一层 packer payload 内
+    import time
+    from urllib.parse import quote
+    unpacked = None
+    for m in re.finditer(r'eval\(function\(p,a,c,k,e,d\)', detail_html):
+        # 取该 eval 起点之后 6000 字符作为 packer 候选
+        seg = detail_html[m.start():m.start() + 15000]
+        u = _porna_unpack(seg)
+        if u and 'detail_play' in u:
+            unpacked = u
+            break
+    if not unpacked:
+        _porna_log("abort: packer1 no detail_play")
+        return None
+    # 解包后 u 参数形如 u="+J("17")+"，加密串是 keys 中的字面量 token。
+    # 直接从原始 packer keys 里找 64 位 hex 串（加密 u）更稳。
+    mu = re.search(r'"([0-9a-f]{64,200})"', unpacked)
+    if not mu:
+        # 兜底：原始 HTML 中 detail_play packer 附近的 hex 长串
+        mu = re.search(r'encodeURIComponent\("([0-9a-f]{64,200})"\)', unpacked)
+    if not mu:
+        _porna_log("abort: no encrypted u param")
+        return None
+    u_param = mu.group(1)
+    t_param = str(int(time.time() / 1000 / 2100))
+    base = detail_url.split("?")[0]
+    origin = "/".join(detail_url.split("/")[:3])
+    play_url = (f"{origin}/index/detail_play?img=%2F&ads=&u={quote(u_param)}"
+                f"&h=&t={t_param}")
+    return play_url
+
+
+def _porna_extract_m3u8(play_html):
+    """从 detail_play 响应解第二层 packer，拿 m3u8 直链"""
+    if "_dx_hevc_url" in play_html:
+        # hevc_url 变量在 packer 之外，先直取
+        hevc = re.search(r'_dx_hevc_url="([^"]*)"', play_html)
+        hevc_url = hevc.group(1) if hevc else ""
+        if hevc_url:
+            _porna_log(f"hevc available: {hevc_url[:80]}")
+    unpacked = _porna_unpack(play_html)
+    if not unpacked:
+        _porna_log("abort: packer2 unpack failed")
+        return None
+    m = re.search(r'https://[^\s\'"]+\.m3u8\?[^\s\'"]+', unpacked)
+    return m.group(0) if m else None
+
+
+def _porna_parse_m3u8(text, base_url):
+    """m3u8 → (segments, key_url, iv_hex)。segments 为完整 URL 列表"""
+    segs, key_url, iv_hex = [], None, None
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("#EXT-X-KEY"):
+            mk = re.search(r'URI="([^"]+)"', line)
+            mi = re.search(r'IV=0x([0-9a-fA-F]+)', line)
+            if mk: key_url = mk.group(1)
+            if mi: iv_hex = mi.group(1)
+        elif line and not line.startswith("#"):
+            if not line.startswith("http"):
+                from urllib.parse import urljoin
+                line = urljoin(base_url, line)
+            segs.append(line)
+    return segs, key_url, iv_hex
+
+
+def _porna_aes_decrypt(data, key, iv):
+    """AES-128-CBC 解密 + 去 PKCS7 padding；安卓端走 javax.crypto，PC 端 pycryptodome"""
+    try:
+        from Crypto.Cipher import AES
+        cipher = AES.new(key, AES.MODE_CBC, iv)
+        dec = cipher.decrypt(data[:len(data) // 16 * 16])
+    except ImportError:
+        from javax.crypto import Cipher
+        from javax.crypto.spec import SecretKeySpec, IvParameterSpec
+        c = Cipher.getInstance("AES/CBC/PKCS5Padding")
+        c.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
+        dec = c.doFinal(bytearray(data))
+    pad = dec[-1]
+    if 1 <= pad <= 16:
+        dec = dec[:-pad]
+    return bytes(dec)
+
+
+def _porna_download_hls(m3u8_url, dl_dir, safe_title, progress_callback=None):
+    """下载 m3u8（AES 解密每段）→ concat TS → ffmpeg remux MP4
+    返回 needs_remux JSON（files=[ts]），或 None 降级"""
+    import time
+    text = _porna_get(m3u8_url, referer="https://91porna.com/")
+    if not text or "#EXTM3U" not in text:
+        _porna_log("abort: m3u8 fetch failed")
+        return None
+    segs, key_url, iv_hex = _porna_parse_m3u8(text, m3u8_url)
+    if not segs:
+        _porna_log("abort: no segments")
+        return None
+    _porna_log(f"m3u8: {len(segs)} segments, encrypted={bool(key_url)}")
+
+    import requests as req
+    s = req.Session()
+    s.verify = False
+    s.headers.update({"User-Agent": _PORNA_UA, "Referer": "https://91porna.com/"})
+    key = None
+    iv = bytes.fromhex(iv_hex) if iv_hex else b"\x00" * 16
+    if key_url:
+        rk = s.get(key_url, timeout=20)
+        if rk.status_code != 200 or len(rk.content) != 16:
+            _porna_log(f"abort: key fetch {rk.status_code} len={len(rk.content)}")
+            return None
+        key = rk.content
+
+    ts_file = os.path.join(dl_dir, f"UD_{safe_title}.ts")
+    total = len(segs)
+    with open(ts_file, "wb") as f:
+        for i, seg in enumerate(segs):
+            for attempt in range(3):
+                try:
+                    r = s.get(seg, timeout=30)
+                    if r.status_code == 200 and len(r.content) > 0:
+                        break
+                except Exception as e:
+                    if attempt == 2:
+                        _porna_log(f"seg {i} failed: {type(e).__name__}")
+                        return None
+                time.sleep(1)
+            else:
+                return None
+            data = r.content
+            if key:
+                data = _porna_aes_decrypt(data, key, iv)
+            f.write(data)
+            if progress_callback and total:
+                try:
+                    progress_callback(min(int((i + 1) * 99 / total), 99), f"{i+1}/{total} 分片")
+                except Exception:
+                    pass
+
+    size = os.path.getsize(ts_file)
+    if size < 100 * 1024:
+        _porna_log(f"abort: ts too small ({size}B)")
+        try: os.remove(ts_file)
+        except Exception: pass
+        return None
+    _porna_log(f"ok: {size/1048576:.1f}MB")
+    if progress_callback:
+        try: progress_callback(100, "处理中...")
+        except Exception: pass
+    return _safe_json({
+        "success": True, "needs_remux": True,
+        "filename": safe_title, "path": ts_file, "files": [ts_file],
+        "size_mb": round(size / (1048576), 2),
+        "note": "91porna HLS (AES-128 解密)",
+    })
+
+
+def _porna_download(url, dl_dir, progress_callback=None):
+    """91porna 主入口：detail 页 → packer×2 → m3u8 → HLS 下载。失败返回 None 降级 yt-dlp"""
+    _porna_log(f"enter: url={url[:80]}")
+    try:
+        kv = re.search(r'video_key=(\d+)', url)
+        if not kv:
+            _porna_log("abort: no video_key")
+            return None
+        # 1. 详情页
+        html = _porna_detail_page(url)
+        if not html:
+            _porna_log("abort: detail page fetch failed")
+            return None
+        # 2. 第一层 packer → detail_play URL
+        play_url = _porna_extract_play_js(html, url)
+        if not play_url:
+            return None
+        _porna_log(f"detail_play: {play_url[:100]}")
+        # 3. 第二层 packer → m3u8
+        play_html = _porna_get(play_url, referer=url)
+        if not play_html:
+            _porna_log("abort: detail_play fetch failed")
+            return None
+        m3u8_url = _porna_extract_m3u8(play_html)
+        if not m3u8_url:
+            return None
+        _porna_log(f"m3u8: {m3u8_url[:100]}")
+        # 4. 标题
+        title = "porna_" + kv.group(1)
+        mt = re.search(r'<title>(.*?)</title>', html, re.S)
+        if mt:
+            t = mt.group(1).strip().split(" - ")[0]
+            if t:
+                title = t
+        safe_title = re.sub(r'[\\/*?:"<>|]', '', title)[:60] or f"porna_{kv.group(1)}"
+        # 5. HLS 下载
+        return _porna_download_hls(m3u8_url, dl_dir, safe_title, progress_callback)
+    except Exception as e:
+        _porna_log(f"abort: unexpected {type(e).__name__}: {str(e)[:200]}")
+        return None
+
+
 # ========== 西瓜视频专管线（纯 Python 极简链路） ==========
 # 分享短链(v.douyin.com/v.ixigua.com) → 302 到 iesdouyin.com/xg/video/{item_id}
 # → 页面 regex 提取 video_id(v0xx...) → GET /aweme/v1/play/?video_id=...&ratio=1080p
@@ -734,6 +1012,21 @@ def analyze_url(url):
                 "ext": "mp4",
             })
 
+        # 91porna 特殊处理：识别阶段不跑 yt-dlp（yt-dlp 不支持，必失败 → btnDownload
+        # 永不 enable → 下载阶段管线死锁不可达）。识别只需确认 video_key 形态即放行。
+        if "91porna.com" in domain:
+            kv = re.search(r'video_key=(\d+)', url)
+            title = f"91porna_{kv.group(1)}" if kv else "91porna_video"
+            return _safe_json({
+                "success": True,
+                "title": title,
+                "duration": 0,
+                "uploader": "",
+                "thumbnail": "",
+                "formats_count": 1,
+                "ext": "mp4",
+            })
+
         with YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=False)
 
@@ -939,6 +1232,20 @@ def download_video(url, progress_callback=None):
                 return ixg
             opts["format"] = "bestvideo*+bestaudio/best" if has_ff else "best"
             opts["http_headers"] = {"Referer": "https://www.ixigua.com/", "Origin": "https://www.ixigua.com"}
+        elif "91porna.com" in domain:
+            # 91porna 专管线（纯 Python）：detail → packer×2 → m3u8 → AES-128 HLS
+            pr = _porna_download(url, dl_dir, progress_callback)
+            if pr:
+                return pr
+            # 降级 yt-dlp（大概率不支持，兜底）
+            if has_ff:
+                opts["format"] = "bestvideo+bestaudio/best"
+            else:
+                return _two_pass_streams(
+                    url, dl_dir,
+                    "bestvideo[ext=mp4]/bestvideo",
+                    "bestaudio[ext=m4a]/bestaudio",
+                    opts, progress_callback)
         elif "xiaohongshu.com" in domain or "xhslink.com" in domain or "xhslink.cn" in domain:
             # 小红书直接用 requests 解析 HTML
             return _download_xhs(url, dl_dir, progress_callback)
@@ -1432,6 +1739,7 @@ def detect_platform(url):
         "vimeo": ["vimeo.com"],
         "twitch": ["twitch.tv"],
         "pinterest": ["pinterest.com", "pin.it"],
+        "porna": ["91porna.com"],
     }
     for platform, domains in platforms.items():
         for domain in domains:
