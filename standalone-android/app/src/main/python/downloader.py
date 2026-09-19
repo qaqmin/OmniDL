@@ -1707,6 +1707,228 @@ def _wx_analyze(url):
     })
 
 
+# ========== 微信视频号专管线（纯 Python，元宝 cookie 代理解析链） ==========
+# weixin.qq.com/sph/<id>（302 → channels.weixin.qq.com finder-preview SPA，数据接口
+# get_feed_info 对无身份请求只下发元数据+封面，视频流是身份级下发）→
+# 元宝(tencent.com)代理解析两跳：
+#   ① POST yuanbao.tencent.com/api/weixin/get_parse_result（body {"type":"video_channel_url",
+#      "url":分享链,"scene":1}，带 hy_user/hy_token 登录 cookie + ltaoo 已验证 x-* 头）
+#      → 200 {"data":{"playable_url":"...token=<generalToken>&eid=<exportId>..."}}
+#   ② POST channels.weixin.qq.com/finder-preview/api/feed/get_feed_info?_rid=<hex时间戳-随机>
+#      &_pageUrl=<finder-preview/pages/feed>（body {"baseReq":{"generalToken":token},"exportId":eid}，
+#      Referer 带 token/eid）→ 201 feedInfo 含 h264VideoInfo.videoUrl（h265VideoInfo 勿选，
+#      MediaMuxer 不支持 h265）
+# ③ 视频直链 finder.video.qq.com stodownload **未加密**（首块 ftyp 魔数，2026-09-19 实测），
+#    带 Referer: https://channels.weixin.qq.com/ 直下完整 MP4（h264+aac 已拼好，needs_remux=False）。
+# cookie 来源：Kotlin 元宝 WebView 登录入口（_get_cookies("tencent.com")），无 cookie 返回 None。
+# PC E2E 已验证出片（h264 720x1280 15s，902KB）。
+
+_YSX_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+
+
+def _ysx_log(msg):
+    try:
+        print(f"[weixin-sph] {msg}", flush=True)
+    except Exception:
+        pass
+
+
+def _ysx_extract_id(url):
+    """sph 分享链 → 短码 id；非 sph 形态返回 None"""
+    m = re.search(r'weixin\.qq\.com/sph/([A-Za-z0-9_-]+)', url)
+    return m.group(1) if m else None
+
+
+def _ysx_cookie_header():
+    """元宝登录 cookie（Kotlin 元宝 WebView 登录入口捕获，存 tencent.com 域）"""
+    return _get_cookies("tencent.com") or ""
+
+
+def _ysx_parse_result(session, share_url):
+    """step1: 元宝代理解析 → (generalToken, exportId) 或 None"""
+    import secrets
+    headers = {
+        "User-Agent": _YSX_UA,
+        "Content-Type": "application/json",
+        "Origin": "https://yuanbao.tencent.com",
+        # Referer 带 agentid 形态（ltaoo 已验证配方）
+        "Referer": "https://yuanbao.tencent.com/chat/naQivTmsDa/cf4d0079-ed1b-4c55-a3f3-2ca1379727d1",
+        "Accept": "application/json, text/plain, */*",
+        "X-Source": "web",
+        "X-Requested-With": "XMLHttpRequest",
+    }
+    ck = _ysx_cookie_header()
+    if ck:
+        headers["Cookie"] = ck
+    for i in range(2):
+        try:
+            r = session.post("https://yuanbao.tencent.com/api/weixin/get_parse_result",
+                             json={"type": "video_channel_url", "url": share_url, "scene": 1},
+                             headers=headers, timeout=20, proxies={})
+            if r.status_code == 200:
+                d = r.json()
+                if d.get("code") == 0 and (d.get("data") or {}).get("playable_url"):
+                    from urllib.parse import urlparse as _up, parse_qs as _pq
+                    q = _pq(_up(d["data"]["playable_url"]).query)
+                    token = (q.get("token") or [""])[0]
+                    eid = (q.get("eid") or [""])[0]
+                    if token and eid:
+                        return token, eid
+                    _ysx_log(f"parse {i+1}: playable_url missing token/eid")
+                else:
+                    _ysx_log(f"parse {i+1}: code={d.get('code')} msg={str(d.get('msg'))[:80]}")
+            else:
+                _ysx_log(f"parse {i+1}: HTTP {r.status_code}")
+        except Exception as e:
+            _ysx_log(f"parse {i+1} failed: {type(e).__name__}: {str(e)[:100]}")
+    return None
+
+
+def _ysx_feed_info(session, general_token, export_id):
+    """step2: get_feed_info → feedInfo dict 或 None"""
+    import time as _time
+    import secrets as _secrets
+    from urllib.parse import quote
+    rid = format(int(_time.time()), 'x') + "-" + ''.join(
+        _secrets.choice('0123456789abcdef') for _ in range(8))
+    api_url = ("https://channels.weixin.qq.com/finder-preview/api/feed/get_feed_info"
+               f"?_rid={rid}&_pageUrl=https%3A%2F%2Fchannels.weixin.qq.com%2Ffinder-preview%2Fpages%2Ffeed")
+    referer = ("https://channels.weixin.qq.com/finder-preview/pages/feed"
+               "?entry_card_type=48&comment_scene=39&appid=0"
+               f"&token={quote(general_token)}&entry_scene=0&eid={quote(export_id)}")
+    headers = {
+        "Accept": "application/json, text/plain, */*",
+        "Content-Type": "application/json",
+        "Origin": "https://channels.weixin.qq.com",
+        "Referer": referer,
+        "User-Agent": _YSX_UA,
+    }
+    for i in range(2):
+        try:
+            r = session.post(api_url,
+                             json={"baseReq": {"generalToken": general_token}, "exportId": export_id},
+                             headers=headers, timeout=20, proxies={})
+            if r.status_code in (200, 201):
+                d = r.json()
+                fi = (d.get("data") or {}).get("feedInfo") or {}
+                if fi.get("videoUrl") or fi.get("h264VideoInfo"):
+                    return fi
+                err = (d.get("data") or {}).get("errMsg") or {}
+                _ysx_log(f"feed {i+1}: no video in feedInfo (errMsg={str(err.get('title'))[:60]})")
+            else:
+                _ysx_log(f"feed {i+1}: HTTP {r.status_code}")
+        except Exception as e:
+            _ysx_log(f"feed {i+1} failed: {type(e).__name__}: {str(e)[:100]}")
+    return None
+
+
+def _ysx_pick_video_url(feed_info):
+    """h264 优先（h265 勿选，MediaMuxer 不支持）；顶层 videoUrl 兜底"""
+    h264 = (feed_info.get("h264VideoInfo") or {}).get("videoUrl") or ""
+    if h264:
+        return h264
+    return feed_info.get("videoUrl") or None
+
+
+def _ysx_analyze(url):
+    """识别阶段: 确认 sph 形态即放行（与 TikTok/X 同款），真实解析留给下载阶段"""
+    if not _ysx_extract_id(url):
+        return None
+    return _safe_json({
+        "success": True,
+        "title": "微信视频号",
+        "duration": 0,
+        "uploader": "",
+        "thumbnail": "",
+        "formats_count": 1,
+        "ext": "mp4",
+    })
+
+
+def _ysx_download(url, dl_dir, progress_callback=None):
+    """视频号主入口：元宝两跳 → h264 直链下载（未加密，needs_remux=False）。
+    无 cookie/解析失败返回 None 交给调用方（前端提示登录元宝）。"""
+    _ysx_log(f"enter: url={url[:80]}")
+    try:
+        import requests as req
+        import secrets
+
+        sid = _ysx_extract_id(url)
+        if not sid:
+            _ysx_log("abort: not a sph url")
+            return None
+
+        share_url = f"https://weixin.qq.com/sph/{sid}"
+        ck = _ysx_cookie_header()
+        if not ck or "hy_token" not in ck:
+            _ysx_log("abort: no yuanbao cookie (not logged in)")
+            return None
+
+        session = req.Session()
+        parsed = _ysx_parse_result(session, share_url)
+        if not parsed:
+            return None
+        general_token, export_id = parsed
+        _ysx_log(f"parse ok: token={len(general_token)}B eid={export_id[:40]}")
+
+        fi = _ysx_feed_info(session, general_token, export_id)
+        if not fi:
+            return None
+        title = str(fi.get("description") or "weixin_sph")[:60]
+        _ysx_log(f"feed ok: title={title!r}")
+
+        video_url = _ysx_pick_video_url(fi)
+        if not video_url:
+            _ysx_log("no downloadable video url")
+            return None
+
+        safe_title = re.sub(r'[\\/*?:"<>|\s]+', "_", title)[:40] or "weixin_sph"
+        out_file = os.path.join(dl_dir, f"UD_ysx_{safe_title}.mp4")
+
+        def _cb(done, total):
+            if progress_callback and total:
+                try:
+                    progress_callback(min(int(done * 99 / total), 99),
+                                      f"{done}/{total} bytes")
+                except Exception:
+                    pass
+
+        ok = _requests_download_retry(video_url, out_file,
+                                      {"User-Agent": _YSX_UA,
+                                       "Referer": "https://channels.weixin.qq.com/"},
+                                      progress_cb=_cb)
+        if not ok:
+            _ysx_log("video download failed")
+            return None
+        # 魔数校验
+        with open(out_file, "rb") as f:
+            head = f.read(12)
+        if b"ftyp" not in head:
+            _ysx_log(f"not mp4: {head!r}")
+            os.remove(out_file)
+            return None
+
+        total_size = os.path.getsize(out_file)
+        if progress_callback:
+            try:
+                progress_callback(100, "完成")
+            except Exception:
+                pass
+        _ysx_log(f"ok: {total_size/1048576:.1f}MB")
+        return _safe_json({
+            "success": True,
+            "needs_remux": False,
+            "filename": f"ysx_{safe_title}",
+            "path": out_file,
+            "files": [out_file],
+            "size_mb": round(total_size / (1024 * 1024), 2),
+            "note": "微信视频号 元宝代理解析 h264 直链",
+        })
+    except Exception as e:
+        _ysx_log(f"abort: {type(e).__name__}: {str(e)[:200]}")
+        return None
+
+
 def _get_domain(url):
     """从 URL 提取域名"""
     return urlparse(url).netloc
@@ -2193,10 +2415,17 @@ def analyze_url(url):
 
         # 微信图文特殊处理：识别阶段不跑 yt-dlp（不支持，必失败 → 误入网页图片提取），
         # 识别只确认 mp.weixin.qq.com/s/ 形态即放行，真实解析留给下载阶段 _wx_download。
-        if "mp.weixin.qq.com" in domain or "weixin.qq.com" in domain:
+        if "mp.weixin.qq.com" in domain:
             wxa = _wx_analyze(url)
             if wxa:
                 return wxa
+
+        # 微信视频号特殊处理：识别阶段不跑 yt-dlp（不支持），确认 sph 形态即放行，
+        # 真实解析留给下载阶段 _ysx_download（元宝两跳）。
+        if "weixin.qq.com" in domain and "/sph/" in url:
+            ya = _ysx_analyze(url)
+            if ya:
+                return ya
 
         # avbebe 特殊处理：识别阶段不跑 yt-dlp（不支持，失败 → 误入网页图片提取），
         # 识别只确认 archives/<id> 形态即放行，真实解析留给下载阶段 _avbebe_download。
@@ -2497,13 +2726,27 @@ def download_video(url, progress_callback=None):
         elif "xiaohongshu.com" in domain or "xhslink.com" in domain or "xhslink.cn" in domain:
             # 小红书直接用 requests 解析 HTML
             return _download_xhs(url, dl_dir, progress_callback)
-        elif "mp.weixin.qq.com" in domain or "weixin.qq.com" in domain:
+        elif "mp.weixin.qq.com" in domain:
             # 微信图文专管线（纯 Python）：picture_page_info_list 解析 →
             # original_info 无水印原图直下 + live_photo 实况 mp4 配对下载。
             # 失败(None)降级 yt-dlp 通用路径兜底。
             wx = _wx_download(url, dl_dir, progress_callback)
             if wx:
                 return wx
+            if has_ff:
+                opts["format"] = "bestvideo+bestaudio/best"
+            else:
+                return _two_pass_streams(
+                    url, dl_dir,
+                    "bestvideo[ext=mp4]/bestvideo",
+                    "bestaudio[ext=m4a]/bestaudio",
+                    opts, progress_callback)
+        elif "weixin.qq.com" in domain and "/sph/" in url:
+            # 视频号专管线（纯 Python）：元宝两跳（get_parse_result → get_feed_info）
+            # → h264 直链未加密直下。失败(None)降级 yt-dlp 通用路径兜底。
+            ysx = _ysx_download(url, dl_dir, progress_callback)
+            if ysx:
+                return ysx
             if has_ff:
                 opts["format"] = "bestvideo+bestaudio/best"
             else:
