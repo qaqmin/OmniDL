@@ -95,6 +95,27 @@ class LoginActivity : AppCompatActivity() {
                             null
                         )
                     }
+                    // 元宝：同抖音模式，桌面版主页右上角「登录」按钮弹出登录弹窗。
+                    // 排除「安装电脑版」等含「登录」子串的按钮，精确匹配「登录」。
+                    if (platform == "yuanbao") {
+                        view.evaluateJavascript(
+                            """
+                            (function(){
+                                try {
+                                    var els = document.querySelectorAll('button,a,div[role=button],span,div');
+                                    var el = null;
+                                    for (var i = 0; i < els.length; i++) {
+                                        var t = (els[i].innerText || '').trim();
+                                        if (t === '登录' && els[i].offsetParent !== null) { el = els[i]; break; }
+                                    }
+                                    if (el) { el.click(); return 'clicked'; }
+                                    return 'not-found';
+                                } catch (e) { return 'err:' + e.message; }
+                            })()
+                            """.trimIndent(),
+                            null
+                        )
+                    }
                 }
             }
             webChromeClient = object : WebChromeClient() {
@@ -115,6 +136,10 @@ class LoginActivity : AppCompatActivity() {
         "douyin" -> "https://www.douyin.com/?recommend=1"
         "weibo" -> "https://weibo.com/login.php"
         "kuaishou" -> "https://www.kuaishou.com"
+        // 元宝：桌面版主页右上角「登录」按钮触发的登录弹窗（微信/手机/QQ 三种方式），
+        // 桌面 UA 渲染正常、扫码二维码组件真实渲染（2026-09-19 桌面 Chrome 实测确认）。
+        // 无独立登录域名可用，同抖音模式：加载主页 + onPageFinished 自动点「登录」。
+        "yuanbao" -> "https://yuanbao.tencent.com"
         else -> "https://www.bilibili.com"
     }
 
@@ -122,12 +147,14 @@ class LoginActivity : AppCompatActivity() {
         "xiaohongshu" -> "https://www.xiaohongshu.com/"
         "bilibili" -> "https://www.bilibili.com/"
         "douyin" -> "https://www.douyin.com/"
+        // 元宝 cookie 存 .tencent.com 域（hy_user/hy_token），主域导航确保记录
+        "yuanbao" -> "https://yuanbao.tencent.com/"
         else -> "https://www.bilibili.com/"
     }
 
     private fun getPlatformUA(platform: String): String = when (platform) {
-        // 小红书/抖音用桌面UA：移动UA会被跳转App推广页/下载引导页
-        "xiaohongshu", "douyin" -> "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
+        // 小红书/抖音/元宝用桌面UA：移动UA会被跳转App推广页/下载引导页
+        "xiaohongshu", "douyin", "yuanbao" -> "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
         else -> "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Mobile Safari/537.36"
     }
 
@@ -137,6 +164,7 @@ class LoginActivity : AppCompatActivity() {
         "douyin" -> "登录 抖音"
         "weibo" -> "登录 微博"
         "kuaishou" -> "登录 快手"
+        "yuanbao" -> "登录 腾讯元宝（微信视频号下载需要）"
         else -> "平台登录"
     }
 

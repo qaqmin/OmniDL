@@ -221,6 +221,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnLoginBilibili.setOnClickListener { openLogin("bilibili") }
         binding.btnLoginXhs.setOnClickListener { openLogin("xiaohongshu") }
         binding.btnLoginDouyin.setOnClickListener { openLogin("douyin") }
+        binding.btnLoginYuanbao.setOnClickListener { openLogin("yuanbao") }
     }
 
     private fun openLogin(platform: String) {

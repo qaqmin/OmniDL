@@ -1740,8 +1740,12 @@ def _ysx_extract_id(url):
 
 
 def _ysx_cookie_header():
-    """元宝登录 cookie（Kotlin 元宝 WebView 登录入口捕获，存 tencent.com 域）"""
-    return _get_cookies("tencent.com") or ""
+    """元宝登录 cookie（Kotlin 元宝 WebView 登录入口捕获，存 .tencent.com 域）。
+    CookieManager 按请求 URL 域匹配：yuanbao.tencent.com 命中 .tencent.com + yuanbao.tencent.com 两组。"""
+    ck = _get_cookies("yuanbao.tencent.com")
+    if not ck:
+        ck = _get_cookies("tencent.com")
+    return ck or ""
 
 
 def _ysx_parse_result(session, share_url):
