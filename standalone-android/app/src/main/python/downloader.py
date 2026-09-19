@@ -1563,6 +1563,21 @@ def analyze_url(url):
                 "ext": "mp4",
             })
 
+        # avbebe 特殊处理：识别阶段不跑 yt-dlp（不支持，失败 → 误入网页图片提取），
+        # 识别只确认 archives/<id> 形态即放行，真实解析留给下载阶段 _avbebe_download。
+        if "avbebe.com" in domain:
+            ma = re.search(r'/archives/(\d+)', url)
+            title = f"avbebe_{ma.group(1)}" if ma else "avbebe_video"
+            return _safe_json({
+                "success": True,
+                "title": title,
+                "duration": 0,
+                "uploader": "",
+                "thumbnail": "",
+                "formats_count": 1,
+                "ext": "mp4",
+            })
+
         with YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=False)
 
