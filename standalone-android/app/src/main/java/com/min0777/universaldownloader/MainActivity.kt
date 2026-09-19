@@ -407,6 +407,26 @@ class MainActivity : AppCompatActivity() {
                                 addLog("⚠ 拼装失败, 保留分离的视频文件")
                                 null
                             }
+                        } else if (result.optBoolean("needs_remux", false) && tempFiles.size == 1 &&
+                                   tempFiles[0].endsWith(".ts", ignoreCase = true)) {
+                            // HLS 单 ts 产物（91porna/missav）：FFmpegKit 封装 MP4
+                            val baseName = filename.substringBeforeLast(" (").ifEmpty { "UD_video" }
+                            val outPath = File(File(tempFiles[0]).parent, "${baseName}_merged.mp4").absolutePath
+                            val merged = MediaMerger.remuxSingleTs(tempFiles[0], outPath) { pct, msg ->
+                                runOnUiThread {
+                                    binding.progressBar.progress = pct
+                                    binding.tvProgress.text = "$pct%"
+                                    binding.tvSpeed.text = msg
+                                }
+                            }
+                            if (merged != null) {
+                                addLog("✓ MP4 封装完成: ${File(merged).name} (${File(merged).length()/1024/1024}MB)")
+                                runCatching { File(tempFiles[0]).delete() }
+                                saveToMediaStore(merged, baseName)
+                            } else {
+                                addLog("⚠ MP4 封装失败, 保留 TS 文件")
+                                null
+                            }
                         } else null
                     } ?: withContext(Dispatchers.IO) {
                         if (tempFiles.size <= 1) {

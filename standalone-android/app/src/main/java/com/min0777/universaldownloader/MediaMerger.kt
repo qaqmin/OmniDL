@@ -52,6 +52,33 @@ object MediaMerger {
 
     private fun escape(p: String) = p.replace("\\", "\\\\").replace("\"", "\\\"")
 
+    /**
+     * 单文件 TS → MP4 无损封装（HLS 管线产物：91porna/missav 单 ts 文件）。
+     * remux 同款双轨：FFmpegKit -c copy → 失败 null（TS 无 MediaMuxer 直封路径）。
+     * @return 成功返回输出文件路径, 失败 null
+     */
+    fun remuxSingleTs(tsPath: String, outPath: String,
+              onProgress: ((Int, String) -> Unit)? = null): String? {
+        onProgress?.invoke(5, "封装 MP4...")
+        val (ok, sessionLog) = runCatching {
+            val session = FFmpegKit.execute(
+                "-y -fflags +genpts -i \"${escape(tsPath)}\" " +
+                "-c copy -movflags +faststart -avoid_negative_ts make_zero \"${escape(outPath)}\""
+            )
+            val all = session.allLogsAsString ?: ""
+            val tail = if (all.length > 3000) all.substring(all.length - 3000) else all
+            Pair(ReturnCode.isSuccess(session.returnCode), "RC=${session.returnCode} TAIL=$tail")
+        }.getOrElse { e ->
+            Pair(false, "EXC: ${e.message}")
+        }
+        android.util.Log.d("OmniDL-Merge", "ts2mp4 rc=$ok log=$sessionLog")
+        if (ok && File(outPath).length() > 0) {
+            onProgress?.invoke(100, "完成")
+            return outPath
+        }
+        return null
+    }
+
     private fun remuxViaMediaMuxer(videoPath: String, audioPath: String, outPath: String): String? {
         val videoExtractor = MediaExtractor()
         val audioExtractor = MediaExtractor()

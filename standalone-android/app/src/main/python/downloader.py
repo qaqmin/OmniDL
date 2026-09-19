@@ -22,6 +22,24 @@ def _fix_ssl():
         pass
 _fix_ssl()
 
+
+# ========== 模拟器侧代理探测（missav 直连拿错证书，PC 代理可达） ==========
+# 模拟器 NAT 网络直连部分站点（missav CDN）被下发错证书；PC 走 Fake-IP 代理正常。
+# 模拟器到 PC = 10.0.2.2。探测 10.0.2.2:6789（Clash 混合端口）可达则
+# 设置环境变量让 requests 全局走 PC 代理（Chaquopy 侧 requests 读环境变量）。
+
+def _fix_proxy():
+    try:
+        import socket
+        s = socket.create_connection(("10.0.2.2", 6789), timeout=2)
+        s.close()
+        os.environ['http_proxy'] = 'http://10.0.2.2:6789'
+        os.environ['https_proxy'] = 'http://10.0.2.2:6789'
+        print("[proxy] emulator -> PC 10.0.2.2:6789 enabled", flush=True)
+    except Exception:
+        pass  # PC/真机环境无此网关，直连
+_fix_proxy()
+
 # ========== Cookies (通过 Kotlin 桥接，主线程安全) ==========
 
 def _get_cookies(domain):
@@ -522,6 +540,202 @@ def _porna_download(url, dl_dir, progress_callback=None):
         return _porna_download_hls(m3u8_url, dl_dir, safe_title, progress_callback)
     except Exception as e:
         _porna_log(f"abort: unexpected {type(e).__name__}: {str(e)[:200]}")
+        return None
+
+
+# ========== missav 专管线（纯 Python，单层 packer + surrit HLS 无加密） ==========
+# 详情页(missav.ws/cn/xxx) → 页内 eval(function(p,a,c,k,e,d)...) 单层 packer（radix=16
+# 简单版 e(c)=c.toString(a)）→ 解出 surrit.com/<uuid>/{playlist,720p,1080p}/video.m3u8
+# → 分片名为 videoN.jpeg（伪扩展名 ts，无加密）→ concat → remux MP4。无需登录。
+# surrit SSL EOF 属瞬态抖动，分片下载必须带重试。
+
+_MISSAV_UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Mobile Safari/537.36"
+
+
+def _missav_log(msg):
+    try:
+        print(f"[missav] {msg}", flush=True)
+    except Exception:
+        pass
+
+
+def _missav_unpack(source):
+    """missav 单层 packer 解包：eval(function(p,a,c,k,e,d){e=function(c){return c.toString(a)}...})
+    简单版（index 索引直接 toString(radix)），与 Dean Edwards 完整版不同。
+    按「end 标记往前定位」解析（payload 含 \\' 转义时整体正则会匹配失败）。
+    返回解包后的 JS；非 packer 输入返回 None。"""
+    end = source.rfind(".split('|'),0,{}))")
+    if end < 0:
+        return None
+    pre = source[:end]
+    markers = list(re.finditer(r"',(\d+),(\d+),'", pre))
+    if not markers:
+        return None
+    mm = markers[-1]
+    radix = int(mm.group(1))
+    keys = pre[mm.end():]
+    payload = pre[:mm.start()]
+    ps = payload.rfind("}('")
+    if ps < 0:
+        return None
+    payload = payload[ps + 3:]
+    def _e(c):
+        digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+        if c == 0:
+            return "0"
+        out = ""
+        while c:
+            out = digits[c % radix] + out
+            c //= radix
+        return out
+    k = keys.split('|')
+    d = {_e(i): (k[i] if i < len(k) else _e(i)) for i in range(max(len(k), radix))}
+    return re.sub(r'\b\w+\b', lambda m: d.get(m.group(0), m.group(0)), payload)
+
+
+def _missav_get(url, referer=None, tries=4):
+    """GET 带重试（missav/surrit SSL EOF 属瞬态抖动），返回 text 或 None"""
+    import requests as req
+    import time
+    headers = {"User-Agent": _MISSAV_UA, "Accept-Language": "zh-CN,zh;q=0.9"}
+    if referer:
+        headers["Referer"] = referer
+    for i in range(tries):
+        try:
+            r = req.get(url, headers=headers, timeout=25, verify=False)
+            if r.status_code == 200:
+                return r.text
+            _missav_log(f"get {i+1}/{tries}: HTTP {r.status_code}")
+        except Exception as e:
+            _missav_log(f"get {i+1}/{tries} failed: {type(e).__name__}: {str(e)[:100]}")
+        time.sleep(1.5)
+    return None
+
+
+def _missav_extract_m3u8(detail_html):
+    """从详情页解单层 packer，拿 m3u8 直链（1080p 优先 → 720p → playlist）"""
+    m = re.search(r'eval\(function\(p,a,c,k,e,d\)', detail_html)
+    if not m:
+        _missav_log("abort: no packer")
+        return None
+    # 从 eval 起点开始截取 packer 完整结构
+    seg = detail_html[m.start():m.start() + 15000]
+    unpacked = _missav_unpack(seg)
+    if not unpacked:
+        _missav_log("abort: packer unpack failed")
+        return None
+    urls = re.findall(r'https://[^\s\'"]+\.m3u8', unpacked)
+    if not urls:
+        _missav_log(f"abort: no m3u8 in unpacked: {unpacked[:150]}")
+        return None
+    # 1080p 优先 → 720p → playlist
+    for prefer in ("1080p", "720p"):
+        for u in urls:
+            if prefer in u:
+                return u
+    return urls[0]
+
+
+def _missav_parse_m3u8(text, base_url):
+    """m3u8 → segments（完整 URL 列表；分片伪扩展名 .jpeg 实为 ts）"""
+    from urllib.parse import urljoin
+    segs = []
+    for line in text.splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            if not line.startswith("http"):
+                line = urljoin(base_url, line)
+            segs.append(line)
+    return segs
+
+
+def _missav_download_hls(m3u8_url, dl_dir, safe_title, progress_callback=None):
+    """下载 m3u8 分片（无加密）→ concat TS → FFmpegKit remux MP4
+    返回 needs_remux JSON（files=[ts]），或 None 降级"""
+    import time
+    text = _missav_get(m3u8_url, referer="https://missav.ws/")
+    if not text or "#EXTM3U" not in text:
+        _missav_log("abort: m3u8 fetch failed")
+        return None
+    segs = _missav_parse_m3u8(text, m3u8_url)
+    if not segs:
+        _missav_log("abort: no segments")
+        return None
+    _missav_log(f"m3u8: {len(segs)} segments (no encryption)")
+
+    import requests as req
+    s = req.Session()
+    s.verify = False
+    s.headers.update({"User-Agent": _MISSAV_UA, "Referer": "https://missav.ws/"})
+
+    ts_file = os.path.join(dl_dir, f"UD_{safe_title}.ts")
+    total = len(segs)
+    with open(ts_file, "wb") as f:
+        for i, seg in enumerate(segs):
+            ok = False
+            for attempt in range(4):
+                try:
+                    r = s.get(seg, timeout=30)
+                    if r.status_code == 200 and len(r.content) > 0:
+                        f.write(r.content)
+                        ok = True
+                        break
+                except Exception as e:
+                    if attempt == 3:
+                        _missav_log(f"seg {i} failed: {type(e).__name__}")
+                time.sleep(1)
+            if not ok:
+                try: os.remove(ts_file)
+                except Exception: pass
+                return None
+            if progress_callback and total:
+                try:
+                    progress_callback(min(int((i + 1) * 99 / total), 99), f"{i+1}/{total} 分片")
+                except Exception:
+                    pass
+
+    size = os.path.getsize(ts_file)
+    if size < 100 * 1024:
+        _missav_log(f"abort: ts too small ({size}B)")
+        try: os.remove(ts_file)
+        except Exception: pass
+        return None
+    _missav_log(f"ok: {size/1048576:.1f}MB")
+    if progress_callback:
+        try: progress_callback(100, "处理中...")
+        except Exception: pass
+    return _safe_json({
+        "success": True, "needs_remux": True,
+        "filename": safe_title, "path": ts_file, "files": [ts_file],
+        "size_mb": round(size / (1048576), 2),
+        "note": "missav HLS (surrit 无加密)",
+    })
+
+
+def _missav_download(url, dl_dir, progress_callback=None):
+    """missav 主入口：detail 页 → packer → m3u8 → HLS 下载。失败返回 None 降级 yt-dlp"""
+    _missav_log(f"enter: url={url[:80]}")
+    try:
+        html = _missav_get(url, referer="https://missav.ws/")
+        if not html:
+            _missav_log("abort: detail page fetch failed")
+            return None
+        m3u8_url = _missav_extract_m3u8(html)
+        if not m3u8_url:
+            return None
+        _missav_log(f"m3u8: {m3u8_url[:100]}")
+        # 标题：<title> 去站点后缀
+        title = "missav_video"
+        mt = re.search(r'<title>(.*?)</title>', html, re.S)
+        if mt:
+            t = mt.group(1).strip()
+            t = re.split(r'\s*[-–|]\s*(?:MISSAV|MissAV|missav).*$', t)[0].strip()
+            if t:
+                title = t
+        safe_title = re.sub(r'[\\/*?:"<>|]', '', title)[:60] or "missav_video"
+        return _missav_download_hls(m3u8_url, dl_dir, safe_title, progress_callback)
+    except Exception as e:
+        _missav_log(f"abort: unexpected {type(e).__name__}: {str(e)[:200]}")
         return None
 
 
@@ -1027,6 +1241,20 @@ def analyze_url(url):
                 "ext": "mp4",
             })
 
+        # missav 特殊处理：识别阶段不跑 yt-dlp（yt-dlp 对 missav 常失败/慢），
+        # 识别只需确认链接形态即放行，真实解析留给下载阶段 _missav_download。
+        if any(d in domain for d in ("missav.ws", "missav.com", "missav.ai", "missav.ru")):
+            slug = url.rstrip("/").split("/")[-1]
+            return _safe_json({
+                "success": True,
+                "title": f"missav_{slug}"[:200],
+                "duration": 0,
+                "uploader": "",
+                "thumbnail": "",
+                "formats_count": 1,
+                "ext": "mp4",
+            })
+
         with YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=False)
 
@@ -1238,6 +1466,20 @@ def download_video(url, progress_callback=None):
             if pr:
                 return pr
             # 降级 yt-dlp（大概率不支持，兜底）
+            if has_ff:
+                opts["format"] = "bestvideo+bestaudio/best"
+            else:
+                return _two_pass_streams(
+                    url, dl_dir,
+                    "bestvideo[ext=mp4]/bestvideo",
+                    "bestaudio[ext=m4a]/bestaudio",
+                    opts, progress_callback)
+        elif "missav.ws" in domain or "missav.com" in domain or "missav.ai" in domain or "missav.ru" in domain:
+            # missav 专管线（纯 Python）：detail → packer → surrit m3u8 → 无加密 HLS
+            ms = _missav_download(url, dl_dir, progress_callback)
+            if ms:
+                return ms
+            # 降级 yt-dlp（兜底）
             if has_ff:
                 opts["format"] = "bestvideo+bestaudio/best"
             else:
@@ -1740,6 +1982,7 @@ def detect_platform(url):
         "twitch": ["twitch.tv"],
         "pinterest": ["pinterest.com", "pin.it"],
         "porna": ["91porna.com"],
+        "missav": ["missav.ws", "missav.com", "missav.ai", "missav.ru"],
     }
     for platform, domains in platforms.items():
         for domain in domains:
