@@ -1460,6 +1460,69 @@ def _get_domain(url):
     return urlparse(url).netloc
 
 
+_TIKTOK_UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Mobile Safari/537.36"
+
+
+def _tiktok_log(msg):
+    print(f"[tiktok] {msg}")
+
+
+def _tiktok_shortlink_resolve(url):
+    """vt.tiktok.com 短链逐跳 302（最多 5 跳），返回最终页面 URL；失败原样返回"""
+    import requests as req
+    cur = url
+    try:
+        for _ in range(5):
+            r = req.get(cur, headers={"User-Agent": _TIKTOK_UA},
+                        allow_redirects=False, stream=True, timeout=15)
+            loc = r.headers.get("Location")
+            r.close()
+            if not loc or r.status_code not in (301, 302, 303, 307, 308):
+                break
+            cur = loc if loc.startswith("http") else f"https://{urlparse(cur).netloc}{loc}"
+    except Exception as e:
+        _tiktok_log(f"shortlink resolve failed: {type(e).__name__}: {str(e)[:120]}")
+    return cur
+
+
+def _tiktok_download(url, dl_dir, progress_callback=None, base_opts=None):
+    """
+    TikTok 专管线：短链 302 展开长链 → yt-dlp TikTokIE 自执行下载。
+    CDN 直链裸 requests 403（需 yt-dlp 内置 tk=tt_chain_token 请求链），
+    必须让 yt-dlp 自己执行下载；format='download' 优先（h264+aac 单文件，
+    服务端已拼音轨，needs_remux=False），bytevc1=h265 勿选。
+    任一步失败打 [tiktok] 日志并返回 None，调用方降级通用路径。
+    """
+    _tiktok_log(f"enter: url={url[:80]}")
+    try:
+        from yt_dlp import YoutubeDL
+
+        # 短链先展开（TikTokIE 支持短链，但展开后出文件名更稳定，且分析阶段已解析过）
+        page_url = _tiktok_shortlink_resolve(url)
+        if "/video/" in page_url:
+            _tiktok_log(f"resolved: {page_url[:80]}")
+            url = page_url.split("?")[0]
+
+        opts = dict(base_opts or _ytdlp_base_opts())
+        opts.update({
+            "outtmpl": os.path.join(dl_dir, "UD_%(title).80s.%(ext)s"),
+            "progress_hooks": [_make_progress_hook(progress_callback)] if progress_callback else [],
+            "max_filesize": 500 * 1024 * 1024,
+            "format": "best[vcodec^=h264][acodec!=none]/download",
+        })
+        has_ff = _has_ffmpeg()
+        if has_ff:
+            opts["ffmpeg_location"] = os.environ.get("UD_FFMPEG_PATH") or "ffmpeg"
+
+        with YoutubeDL(opts) as ydl:
+            ydl.extract_info(url, download=True)
+        _tiktok_log("ydl download done")
+        return _find_downloaded(dl_dir)
+    except Exception as e:
+        _tiktok_log(f"download failed: {type(e).__name__}: {str(e)[:200]}")
+        return None
+
+
 def _ytdlp_base_opts():
     """yt-dlp 基础配置，包含 cookies"""
     opts = {
@@ -1506,6 +1569,28 @@ def analyze_url(url):
                 if parsed.get("is_image"):
                     return xhs_result  # 返回错误（is_image=True 会让前端展示图片）
             # fall through to yt-dlp as last resort
+
+        # TikTok 特殊处理：识别阶段不跑 yt-dlp（ impersonation 警告+耗时），确认
+        # 链接形态即放行，真实解析留给下载阶段 _tiktok_download。
+        if "tiktok.com" in domain:
+            title = "tiktok_video"
+            try:
+                page_url = _tiktok_shortlink_resolve(url)
+                m = re.search(r"/video/(\d{10,})", page_url)
+                if m:
+                    mu = re.search(r"@([\w.\-]+)/video/", page_url)
+                    title = f"tiktok_{mu.group(1)}_{m.group(1)}" if mu else f"tiktok_{m.group(1)}"
+            except Exception:
+                pass
+            return _safe_json({
+                "success": True,
+                "title": title[:200],
+                "duration": 0,
+                "uploader": "",
+                "thumbnail": "",
+                "formats_count": 1,
+                "ext": "mp4",
+            })
 
         # 抖音/西瓜特殊处理：识别阶段不跑 yt-dlp（DouyinIE/IxiguaIE 强依赖 fresh
         # cookies，识别必失败 → btnDownload 永不 enable → 下载阶段直链管线死锁不可达）。
@@ -1741,6 +1826,23 @@ def download_video(url, progress_callback=None):
                 "bestaudio[ext=m4a]/bestaudio",
                 opts, progress_callback)
 
+        elif "tiktok.com" in domain:
+            # TikTok 专管线：短链/长链 → yt-dlp TikTokIE 自执行下载。
+            # 直链不能自己下（CDN 403，需 yt-dlp 内置 tk=tt_chain_token 请求链），
+            # format='download' 流天然 h264+aac 单文件（MediaMuxer 兼容，无需拼装）；
+            # bytevc1 流是 h265，勿选。
+            tk = _tiktok_download(url, dl_dir, progress_callback, opts)
+            if tk:
+                return tk
+            # 降级 yt-dlp 通用路径（锁 h264）
+            if has_ff:
+                opts["format"] = "best[vcodec^=h264][acodec!=none]/download"
+            else:
+                return _two_pass_streams(
+                    url, dl_dir,
+                    "bestvideo[vcodec^=avc1][ext=mp4]/bestvideo[vcodec^=avc1]/bestvideo[ext=mp4]/bestvideo",
+                    "bestaudio[ext=m4a]/bestaudio",
+                    opts, progress_callback)
         elif "v.douyin.com" in domain:
             # v.douyin.com 分享码既可能是抖音也可能是西瓜：先 302 展开按落点分流
             # （落点含 xg/video 或 ixigua → 西瓜；否则一律按抖音处理）
@@ -2307,7 +2409,8 @@ def detect_platform(url):
         "bilibili": ["bilibili.com", "b23.tv"],
         "ixigua": ["ixigua.com", "v.ixigua.com"],
         "youtube": ["youtube.com", "youtu.be"],
-        "douyin": ["douyin.com", "iesdouyin.com", "tiktok.com"],
+        "douyin": ["douyin.com", "iesdouyin.com"],
+        "tiktok": ["tiktok.com", "vt.tiktok.com"],
         "kuaishou": ["kuaishou.com"],
         "xiaohongshu": ["xiaohongshu.com", "xhslink.com", "xhslink.cn"],
         "weibo": ["weibo.com", "weibo.cn"],
