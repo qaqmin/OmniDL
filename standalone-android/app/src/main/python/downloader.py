@@ -1474,7 +1474,8 @@ def _tiktok_shortlink_resolve(url):
     try:
         for _ in range(5):
             r = req.get(cur, headers={"User-Agent": _TIKTOK_UA},
-                        allow_redirects=False, stream=True, timeout=15)
+                        allow_redirects=False, stream=True, timeout=15,
+                        proxies={})  # TikTok 必须直连，勿吃 env 代理（模拟器 _fix_proxy 代理对 TikTok 是坏的）
             loc = r.headers.get("Location")
             r.close()
             if not loc or r.status_code not in (301, 302, 303, 307, 308):
@@ -1485,39 +1486,110 @@ def _tiktok_shortlink_resolve(url):
     return cur
 
 
+def _tiktok_find_video(data):
+    """从 __UNIVERSAL_DATA_FOR_REHYDRATION__ JSON 递归找含 playAddr 的视频节点"""
+    if isinstance(data, dict):
+        if "playAddr" in data:
+            return data
+        for v in data.values():
+            r = _tiktok_find_video(v)
+            if r:
+                return r
+    elif isinstance(data, list):
+        for v in data:
+            r = _tiktok_find_video(v)
+            if r:
+                return r
+    return None
+
+
 def _tiktok_download(url, dl_dir, progress_callback=None, base_opts=None):
     """
-    TikTok 专管线：短链 302 展开长链 → yt-dlp TikTokIE 自执行下载。
-    CDN 直链裸 requests 403（需 yt-dlp 内置 tk=tt_chain_token 请求链），
-    必须让 yt-dlp 自己执行下载；format='download' 优先（h264+aac 单文件，
-    服务端已拼音轨，needs_remux=False），bytevc1=h265 勿选。
-    任一步失败打 [tiktok] 日志并返回 None，调用方降级通用路径。
+    TikTok 专管线（纯 Python 自研，PC + 模拟器双验证）：
+    短链 302 展开长链 → session GET 详情页拿 cookies（tt_chain_token 在
+    Set-Cookie 里）→ __UNIVERSAL_DATA_FOR_REHYDRATION__ JSON 提取 playAddr
+    → 同 session 直下完整 MP4（h264+aac 已拼音轨）。
+    关键：① playAddr 裸 requests 403，必须带详情页 session 的 cookies；
+    ② 不走 yt-dlp——其网页抓取在模拟器 Chaquopy 里有清不掉的代理来源
+    （_fix_proxy 启用的 PC 代理对 TikTok 坏），自研管线全程 requests+proxies={}
+    显式直连。失败降级 yt-dlp（PC 环境可用）。
     """
     _tiktok_log(f"enter: url={url[:80]}")
     try:
-        from yt_dlp import YoutubeDL
+        import requests as req
 
-        # 短链先展开（TikTokIE 支持短链，但展开后出文件名更稳定，且分析阶段已解析过）
         page_url = _tiktok_shortlink_resolve(url)
         if "/video/" in page_url:
             _tiktok_log(f"resolved: {page_url[:80]}")
-            url = page_url.split("?")[0]
+            page_url = page_url.split("?")[0]
+        else:
+            return None
 
-        opts = dict(base_opts or _ytdlp_base_opts())
-        opts.update({
-            "outtmpl": os.path.join(dl_dir, "UD_%(title).80s.%(ext)s"),
-            "progress_hooks": [_make_progress_hook(progress_callback)] if progress_callback else [],
-            "max_filesize": 500 * 1024 * 1024,
-            "format": "best[vcodec^=h264][acodec!=none]/download",
+        ua = _TIKTOK_UA
+        s = req.Session()
+        s.headers["User-Agent"] = ua
+        r = s.get(page_url, timeout=25, proxies={})  # 显式直连
+        r.raise_for_status()
+        m = re.search(
+            r'<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>(.*?)</script>',
+            r.text, re.S)
+        if not m:
+            _tiktok_log("no rehydration JSON")
+            return None
+        v = _tiktok_find_video(json.loads(m.group(1)))
+        if not v:
+            _tiktok_log("no playAddr in JSON")
+            return None
+        play = v.get("playAddr")
+        if not play:
+            _tiktok_log("empty playAddr")
+            return None
+        _tiktok_log(f"playAddr: {play[:80]}")
+
+        desc = str(v.get("desc") or "").strip()
+        vid = re.search(r"/video/(\d+)", page_url)
+        title = f"tiktok_{vid.group(1)}" if vid else "tiktok_video"
+        if desc:
+            safe = re.sub(r'[\\/:*?"<>|\r\n]+', "_", desc).strip(" ._")[:80]
+            if safe:
+                title = safe  # 标题派生文件名（_find_downloaded 按模板+mtime 捞）
+
+        out = os.path.join(dl_dir, f"UD_{title}.mp4")
+        # 同 session 带 cookies 直下（裸 requests 403；session 已有 tt_chain_token）
+        total = 0
+        with s.get(play, stream=True, timeout=30, proxies={},
+                   headers={"Referer": "https://www.tiktok.com/"}) as resp:
+            resp.raise_for_status()
+            ct = resp.headers.get("Content-Type", "")
+            if "text/html" in ct:
+                _tiktok_log(f"got html not video: {ct}")
+                return None
+            with open(out, "wb") as f:
+                for chunk in resp.iter_content(1 << 20):
+                    if chunk:
+                        f.write(chunk)
+                        total += len(chunk)
+                        if total > 500 * 1024 * 1024:
+                            break
+        if total < 1024:
+            _tiktok_log(f"too small: {total}B")
+            os.remove(out)
+            return None
+        # 验证 MP4 魔数
+        with open(out, "rb") as f:
+            head = f.read(12)
+        if b"ftyp" not in head:
+            _tiktok_log(f"not mp4: {head!r}")
+            os.remove(out)
+            return None
+        _tiktok_log(f"done: {out} {total}B")
+        return _safe_json({
+            "success": True,
+            "filename": os.path.basename(out),
+            "path": out,
+            "size_mb": round(total / 1048576, 2),
+            "needs_remux": False,
         })
-        has_ff = _has_ffmpeg()
-        if has_ff:
-            opts["ffmpeg_location"] = os.environ.get("UD_FFMPEG_PATH") or "ffmpeg"
-
-        with YoutubeDL(opts) as ydl:
-            ydl.extract_info(url, download=True)
-        _tiktok_log("ydl download done")
-        return _find_downloaded(dl_dir)
     except Exception as e:
         _tiktok_log(f"download failed: {type(e).__name__}: {str(e)[:200]}")
         return None
