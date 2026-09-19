@@ -33,11 +33,19 @@ def _fix_proxy():
         import socket
         s = socket.create_connection(("10.0.2.2", 6789), timeout=2)
         s.close()
+        # TCP 可连不代表代理可用（PC 上 Clash 若监听 0.0.0.0:6789，10.0.2.2 会被
+        # 路由到本机端口，requests 经它全挂）。必须实际经代理请求验证再启用。
+        import requests as _req
+        import urllib3
+        urllib3.disable_warnings()
+        _req.get("https://www.google.com/", proxies={
+            "http": "http://10.0.2.2:6789", "https": "http://10.0.2.2:6789"},
+            timeout=8, verify=False)
         os.environ['http_proxy'] = 'http://10.0.2.2:6789'
         os.environ['https_proxy'] = 'http://10.0.2.2:6789'
         print("[proxy] emulator -> PC 10.0.2.2:6789 enabled", flush=True)
     except Exception:
-        pass  # PC/真机环境无此网关，直连
+        pass  # PC/真机环境无此网关或代理不可用，直连
 _fix_proxy()
 
 # ========== Cookies (通过 Kotlin 桥接，主线程安全) ==========
@@ -736,6 +744,306 @@ def _missav_download(url, dl_dir, progress_callback=None):
         return _missav_download_hls(m3u8_url, dl_dir, safe_title, progress_callback)
     except Exception as e:
         _missav_log(f"abort: unexpected {type(e).__name__}: {str(e)[:200]}")
+        return None
+
+
+# ========== avbebe 专管线（纯 Python，iframe 主/分流识别 + Dean Edwards packer + 无加密 HLS） ==========
+# 详情页(avbebe.com/archives/N) → 页内 iframe：
+#   主流（"分流：" 标注之外的第一个，hgcloud.to 系）→ 混淆 JS 壳按域名规则随机映射
+#   白名单域 hanerix.com/audinifer.com/vibuxer.com，同路径跳转 → /e/<ID> 页内嵌
+#   Dean Edwards packer → jwplayer 配置（hls4 优先，同域 /stream/ 相对路径）
+#   → master.m3u8 三档 480/720/1080p（按 BANDWIDTH 取最高）→ 变体无加密
+#   → 分片为 tiktokcdn 假 .image（实为 ts）→ concat → remux MP4。
+#   只走一条链路：主流成功即返回，不碰分流（省空间/流量）；主流失败降级分流
+#   （turbovidhls.com 壳）。
+_AVBEBE_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+# hgcloud 系壳域名规则解出的三个白名单落点域（RC4 字符串数组已离线解出）
+_AVBEBE_MIRROR_DOMAINS = ["audinifer.com", "vibuxer.com", "hanerix.com"]
+
+
+def _avbebe_log(msg):
+    try:
+        print(f"[avbebe] {msg}", flush=True)
+    except Exception:
+        pass
+
+
+def _avbebe_get(url, referer=None, tries=3):
+    """GET 带重试，返回 text 或 None"""
+    import requests as req
+    import time
+    headers = {"User-Agent": _AVBEBE_UA, "Accept-Language": "zh-CN,zh;q=0.9"}
+    if referer:
+        headers["Referer"] = referer
+    for i in range(tries):
+        try:
+            r = req.get(url, headers=headers, timeout=25, verify=False)
+            if r.status_code == 200:
+                return r.text
+            _avbebe_log(f"get {i+1}/{tries}: HTTP {r.status_code}")
+        except Exception as e:
+            _avbebe_log(f"get {i+1}/{tries} failed: {type(e).__name__}: {str(e)[:100]}")
+        time.sleep(1.5)
+    return None
+
+
+def _avbebe_extract_iframes(html):
+    """详情页 → [(src, is_primary)]。主流=「分流：」标注之外的 iframe（hgcloud 系），
+    分流=「分流：」标注后的 iframe（turbovid 系）。"""
+    result = []
+    for m in re.finditer(r'<iframe[^>]+src="([^"]+)"', html, re.I):
+        src = m.group(1)
+        before = html[max(0, m.start() - 200):m.start()]
+        is_backup = "分流" in before
+        # 广告 iframe 过滤（creative.* 推广窗）
+        if "creative." in src:
+            continue
+        result.append((src, not is_backup))
+    return result
+
+
+def _avbebe_resolve_primary(iframe_src, referer):
+    """主流 iframe → 播放页 HTML。
+    hgcloud.to/e/<ID> 壳 JS 将 hglink/hgcloud/dhcplay 随机映射到白名单域
+    同路径跳转：直接请求白名单域 /e/<ID>（跳过壳，拿内嵌 packer 的播放页）。"""
+    m = re.search(r'https?://[^/]+/(e/[A-Za-z0-9]+)', iframe_src)
+    if not m:
+        _avbebe_log(f"abort: unrecognized primary iframe {iframe_src[:80]}")
+        return None
+    path = m.group(1)
+    for dom in _AVBEBE_MIRROR_DOMAINS:
+        html = _avbebe_get(f"https://{dom}/{path}", referer=referer)
+        if html and "eval(function(p,a,c,k,e,d)" in html:
+            _avbebe_log(f"play page via {dom}")
+            return html
+    _avbebe_log("abort: no mirror play page")
+    return None
+
+
+def _avbebe_unpack(source):
+    """avbebe Dean Edwards packer 解包（radix=36，3 参收尾 '.split(|)))'，
+    与 porna 的 '.split(|),0,{}))' 4 参收尾不同）。返回解包 JS 或 None。"""
+    end = source.rfind(".split('|')))")
+    if end < 0:
+        return None
+    seg = source[max(0, end - 20000):end]
+    markers = list(re.finditer(r"',(\d+),(\d+),'", seg))
+    if not markers:
+        return None
+    mm = markers[-1]
+    radix = int(mm.group(1))
+    count = int(mm.group(2))
+    keys = seg[mm.end():].split('|')
+    payload = seg[:mm.start()]
+    ps = payload.rfind("}('")
+    if ps < 0:
+        return None
+    payload = payload[ps + 3:]
+
+    def _e(c):
+        chars = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        s = ''
+        while True:
+            s = chars[c % radix] + s
+            c //= radix
+            if c == 0:
+                break
+        return s
+    out = payload
+    for i in range(count - 1, -1, -1):
+        k = keys[i] if i < len(keys) else ''
+        if k:
+            out = re.sub(r'\b' + _e(i) + r'\b', k, out)
+    return out
+
+
+def _avbebe_extract_m3u8(play_html, play_path):
+    """播放页 → Dean Edwards packer 解包 → hls4 优先 m3u8（相对 /stream/ 路径）
+    → master.m3u8 抓 BANDWIDTH 最高档变体 URL。"""
+    unpacked = _avbebe_unpack(play_html)
+    if not unpacked:
+        _avbebe_log("abort: packer unpack failed")
+        return None
+    # jwplayer sources: links.hls4 || links.hls3 || links.hls2（hls4=相对路径）
+    m4 = re.search(r'"hls4"\s*:\s*"([^"]+)"', unpacked)
+    m2 = re.search(r'"hls2"\s*:\s*"([^"]+)"', unpacked)
+    m3 = re.search(r'"hls3"\s*:\s*"([^"]+)"', unpacked)
+    master = m4.group(1) if m4 else (m3.group(1) if m3 else (m2.group(1) if m2 else None))
+    if not master:
+        _avbebe_log(f"abort: no hls links in unpacked: {unpacked[:150]}")
+        return None
+    # 相对路径补域（hls4 是同域 /stream/...，同域=播放页落点域非 hgcloud 壳域）
+    if master.startswith("/"):
+        origin = "/".join(play_path.split("/")[:3])
+        master = origin + master
+    # hls4 相对路径是相对播放页落点域；play_path 若是壳域(hgcloud.to 等)则换成落点域
+    # 上面 resolve 用白名单域请求成功 → play_path 的域可能仍是壳域。修正：
+    if "hgcloud.to" in master or "hglink.to" in master or "dhcplay" in master:
+        from urllib.parse import urlparse
+        # 播放页真正落点域 = 请求成功返回 play_html 的域；从 resolve 侧传入。
+        # 这里兜底：换第一个白名单域
+        for dom in _AVBEBE_MIRROR_DOMAINS:
+            test = re.sub(r'https?://[^/]+', f'https://{dom}', master)
+            text0 = _avbebe_get(test, referer="https://avbebe.com/")
+            if text0 and "#EXTM3U" in text0:
+                master = test
+                text = text0
+                break
+        else:
+            text = None
+    else:
+        text = _avbebe_get(master, referer="https://avbebe.com/")
+    _avbebe_log(f"master: {master[:100]}")
+    if not text or "#EXT-X-STREAM-INF" not in text:
+        # master 本身可能已是媒体 playlist
+        if text and "#EXTINF" in text:
+            return master
+        _avbebe_log("abort: master fetch failed")
+        return None
+    best_bw, best_uri = -1, None
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if line.startswith("#EXT-X-STREAM-INF"):
+            mb = re.search(r'BANDWIDTH=(\d+)', line)
+            bw = int(mb.group(1)) if mb else 0
+            # 变体 URI 在下一非注释行
+            for j in range(i + 1, len(lines)):
+                nl = lines[j].strip()
+                if nl and not nl.startswith("#"):
+                    if bw > best_bw:
+                        best_bw, best_uri = bw, nl
+                    break
+    if not best_uri:
+        _avbebe_log("abort: no variant in master")
+        return None
+    from urllib.parse import urljoin
+    return urljoin(master, best_uri)
+
+
+def _avbebe_strip_png(seg_data):
+    """分片 PNG 壳剥离：伪 .image 分片是 PNG 容器（PNG 框架 70 字节 + 裸 ts）。
+    返回纯 ts 数据；非 PNG 输入原样返回。"""
+    if seg_data[:8] == b"\x89PNG\r\n\x1a\n":
+        # ts 起点：PNG 框架后第一个 0x47，验证 188 周期
+        idx = seg_data.find(b"\x47", 8, 120)
+        if idx > 0:
+            body = seg_data[idx:]
+            body = body[:len(body) // 188 * 188]
+            return body
+    return seg_data
+
+
+def _avbebe_download_hls(m3u8_url, dl_dir, safe_title, progress_callback=None):
+    """下载变体分片（无加密，假 .image 实为 ts）→ concat → needs_remux JSON"""
+    text = _avbebe_get(m3u8_url, referer="https://avbebe.com/")
+    if not text or "#EXTM3U" not in text:
+        _avbebe_log("abort: variant fetch failed")
+        return None
+    segs = _missav_parse_m3u8(text, m3u8_url)
+    if not segs:
+        _avbebe_log("abort: no segments")
+        return None
+    _avbebe_log(f"variant: {len(segs)} segments (no encryption)")
+
+    import requests as req
+    s = req.Session()
+    s.verify = False
+    s.headers.update({"User-Agent": _AVBEBE_UA, "Referer": "https://avbebe.com/"})
+
+    ts_file = os.path.join(dl_dir, f"UD_{safe_title}.ts")
+    total = len(segs)
+    with open(ts_file, "wb") as f:
+        for i, seg in enumerate(segs):
+            ok = False
+            for attempt in range(4):
+                try:
+                    r = s.get(seg, timeout=30)
+                    if r.status_code == 200 and len(r.content) > 0:
+                        f.write(_avbebe_strip_png(r.content))
+                        ok = True
+                        break
+                except Exception as e:
+                    if attempt == 3:
+                        _avbebe_log(f"seg {i} failed: {type(e).__name__}")
+                time.sleep(1)
+            if not ok:
+                try: os.remove(ts_file)
+                except Exception: pass
+                return None
+            if progress_callback and total:
+                try:
+                    progress_callback(min(int((i + 1) * 99 / total), 99), f"{i+1}/{total} 分片")
+                except Exception:
+                    pass
+
+    size = os.path.getsize(ts_file)
+    if size < 100 * 1024:
+        _avbebe_log(f"abort: ts too small ({size}B)")
+        try: os.remove(ts_file)
+        except Exception: pass
+        return None
+    _avbebe_log(f"ok: {size/1048576:.1f}MB")
+    if progress_callback:
+        try: progress_callback(100, "处理中...")
+        except Exception: pass
+    return _safe_json({
+        "success": True, "needs_remux": True,
+        "filename": safe_title, "path": ts_file, "files": [ts_file],
+        "size_mb": round(size / (1048576), 2),
+        "note": "avbebe HLS (hgcloud 无加密)",
+    })
+
+def _avbebe_download_backup(iframe_src, dl_dir, safe_title, progress_callback=None):
+    """分流（turbovidhls 壳）降级：仅主流失败时调用。
+    壳 JS 混淆更深，PC 侧解包成本高 → 直接丢给 yt-dlp 兜底（turbovid 常有通用
+    m3u8 模式），此处只做占位日志，download_video 外层已有 yt-dlp 降级。"""
+    _avbebe_log(f"primary failed; backup iframe: {iframe_src[:80]} (yt-dlp fallback)")
+    return None
+
+
+def _avbebe_download(url, dl_dir, progress_callback=None):
+    """avbebe 主入口：详情页 → 主流 iframe → 域名跳转 → packer → 最高档 m3u8 → HLS。
+    主流失败试分流占位（最终 yt-dlp 兜底）。失败返回 None 降级 yt-dlp"""
+    _avbebe_log(f"enter: url={url[:80]}")
+    try:
+        html = _avbebe_get(url, referer="https://avbebe.com/")
+        if not html:
+            _avbebe_log("abort: detail page fetch failed")
+            return None
+        iframes = _avbebe_extract_iframes(html)
+        primary = next((src for src, is_primary in iframes if is_primary), None)
+        backup = next((src for src, is_primary in iframes if not is_primary), None)
+        if not primary and not backup:
+            _avbebe_log("abort: no video iframes")
+            return None
+        if not primary:
+            # 只有分流 → 仍走主流管线结构（结构相同概率低），直接降级
+            if backup:
+                return _avbebe_download_backup(backup, dl_dir, "", progress_callback)
+            return None
+        # 标题：<title> 去站点后缀
+        title = "avbebe_video"
+        mt = re.search(r'<title>(.*?)</title>', html, re.S)
+        if mt:
+            t = mt.group(1).strip()
+            t = re.split(r'\s*[-–|]\s*(?:AVBEBE|Avbebe|avbebe).*$', t)[0].strip()
+            if t:
+                title = t
+        safe_title = re.sub(r'[\\/*?:"<>|]', '', title)[:60] or "avbebe_video"
+        # 主流：域名跳转 → packer → 最高档 m3u8
+        play_html = _avbebe_resolve_primary(primary, referer=url)
+        if play_html:
+            origin = "/".join(primary.split("/")[:3])
+            m3u8_url = _avbebe_extract_m3u8(play_html, primary.replace(primary.split("//")[0] + "//", "https://", 1))
+            if m3u8_url:
+                _avbebe_log(f"m3u8: {m3u8_url[:100]}")
+                return _avbebe_download_hls(m3u8_url, dl_dir, safe_title, progress_callback)
+        # 主流失败 → 分流占位（yt-dlp 兜底）
+        if backup:
+            return _avbebe_download_backup(backup, dl_dir, safe_title, progress_callback)
+        return None
+    except Exception as e:
+        _avbebe_log(f"abort: unexpected {type(e).__name__}: {str(e)[:200]}")
         return None
 
 
@@ -1488,6 +1796,21 @@ def download_video(url, progress_callback=None):
                     "bestvideo[ext=mp4]/bestvideo",
                     "bestaudio[ext=m4a]/bestaudio",
                     opts, progress_callback)
+        elif "avbebe.com" in domain:
+            # avbebe 专管线（纯 Python）：详情页 → 主流 iframe（hgcloud 系）→ 域名跳转
+            # → packer → master 最高档 → 无加密 HLS。主流失败降级分流 → yt-dlp 兜底
+            av = _avbebe_download(url, dl_dir, progress_callback)
+            if av:
+                return av
+            # 降级 yt-dlp（兜底）
+            if has_ff:
+                opts["format"] = "bestvideo+bestaudio/best"
+            else:
+                return _two_pass_streams(
+                    url, dl_dir,
+                    "bestvideo[ext=mp4]/bestvideo",
+                    "bestaudio[ext=m4a]/bestaudio",
+                    opts, progress_callback)
         elif "xiaohongshu.com" in domain or "xhslink.com" in domain or "xhslink.cn" in domain:
             # 小红书直接用 requests 解析 HTML
             return _download_xhs(url, dl_dir, progress_callback)
@@ -1983,6 +2306,7 @@ def detect_platform(url):
         "pinterest": ["pinterest.com", "pin.it"],
         "porna": ["91porna.com"],
         "missav": ["missav.ws", "missav.com", "missav.ai", "missav.ru"],
+        "avbebe": ["avbebe.com"],
     }
     for platform, domains in platforms.items():
         for domain in domains:
