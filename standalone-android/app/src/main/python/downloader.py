@@ -1405,6 +1405,7 @@ def normalize_url(url):
     qs = parse_qs(parsed.query)
 
     # 小红书 shortlink → 完整 URL (保留 xsec_token)
+    # X (Twitter): twitter.com 短域统一改写 x.com（旧链接 fxtwitter 同样支持）
     if "xhslink.com" in netloc or ("xiaohongshu.com" in netloc and "/discovery/item/" in path):
         m = re.search(r'/discovery/item/([a-f0-9]+)', path)
         if m:
@@ -1430,6 +1431,12 @@ def normalize_url(url):
         if m:
             return f"https://www.ixigua.com/{m.group(1)}"
         return url  # v.ixigua.com 分享码等
+
+    # X (Twitter): twitter.com → x.com 统一改写（fxtwitter API 两者通吃，统一域便于路由）
+    if "twitter.com" in netloc:
+        m = re.search(r'twitter\.com/([A-Za-z0-9_]{1,20})/status(?:es)?/(\d{10,})', url)
+        if m:
+            return f"https://x.com/{m.group(1)}/status/{m.group(2)}"
 
     return url
 
@@ -1458,6 +1465,209 @@ def _safe_json(obj):
 def _get_domain(url):
     """从 URL 提取域名"""
     return urlparse(url).netloc
+
+
+# ========== X (Twitter) 专管线（纯 Python，fxtwitter 开放 API 变体链） ==========
+# x.com/{user}/status/{id} → api.fxtwitter.com/{user}/status/{id}（免登录开放 API，
+# 年龄限制帖也能拿全变体，官方 logged-out 页面只给 BlurredMediaTombstone）→
+# 视频帖：formats 里挑 bitrate 最高的 h264 mp4 直链（video.twimg.com 裸 GET 200，
+# 无 cookie/referer 要求）→ requests 直下完整 MP4（h264+aac 已拼好，needs_remux=False）；
+# 图片帖：photos 直链批量下载。guest token GraphQL 对年龄限制帖返回 tombstone（实测），
+# fxtwitter 是唯一免登录全量源。失败降级 yt-dlp。
+
+_XTW_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+
+
+def _xtw_log(msg):
+    try:
+        print(f"[xtw] {msg}", flush=True)
+    except Exception:
+        pass
+
+
+def _xtw_extract(url):
+    """x.com/twitter.com 帖子 URL → (user, tweet_id)；非帖子形态返回 None"""
+    m = re.search(r'(?:x|twitter)\.com/([A-Za-z0-9_]{4,20})/status(?:es)?/(\d{10,})', url)
+    return (m.group(1), m.group(2)) if m else None
+
+
+def _xtw_fetch_tweet(user, tid):
+    """fxtwitter API 拉帖子 JSON（带重试），返回 dict 或 None"""
+    import requests as req
+    import time
+    api = f"https://api.fxtwitter.com/{user}/status/{tid}"
+    for i in range(3):
+        try:
+            r = req.get(api, headers={"User-Agent": _XTW_UA, "Accept": "application/json"},
+                        timeout=20, proxies={})
+            if r.status_code == 200:
+                d = r.json()
+                tweet = d.get("tweet") or {}
+                if tweet:
+                    return tweet
+                _xtw_log(f"fetch {i+1}: api ok but no tweet ({d.get('message')})")
+            else:
+                _xtw_log(f"fetch {i+1}: HTTP {r.status_code}")
+        except Exception as e:
+            _xtw_log(f"fetch {i+1} failed: {type(e).__name__}: {str(e)[:100]}")
+        time.sleep(1.5)
+    return None
+
+
+def _xtw_pick_best_video(tweet):
+    """视频帖 → bitrate 最高的 h264 mp4 直链（bytevc1=h265 勿选，MediaMuxer 不支持）"""
+    media = tweet.get("media") or {}
+    best_url, best_br = "", -1
+    for v in (media.get("videos") or []):
+        for f in (v.get("formats") or []):
+            if not isinstance(f, dict):
+                continue
+            if f.get("container") != "mp4":
+                continue
+            codec = str(f.get("codec") or "")
+            if codec and not codec.startswith("h264"):
+                continue
+            br = int(f.get("bitrate") or 0)
+            if br > best_br:
+                best_br, best_url = br, f.get("url") or ""
+    if not best_url:
+        # 兜底：videos[].url（fxtwitter 顶层默认直链）
+        for v in (media.get("videos") or []):
+            u = v.get("url") or ""
+            if u and ".mp4" in u:
+                best_url = u
+                break
+    return best_url or None
+
+
+def _xtw_download(url, dl_dir, progress_callback=None):
+    """X (Twitter) 主入口：fxtwitter 变体链 → 直链下载。
+    视频帖返回 needs_remux=False 的完整 MP4；图片帖批量下载（files 数组）。
+    失败返回 None 降级 yt-dlp。"""
+    _xtw_log(f"enter: url={url[:80]}")
+    try:
+        import requests as req
+        from urllib.parse import urlparse
+
+        ids = _xtw_extract(url)
+        if not ids:
+            _xtw_log("abort: not a tweet url")
+            return None
+        user, tid = ids
+
+        tweet = _xtw_fetch_tweet(user, tid)
+        if not tweet:
+            return None
+        media = tweet.get("media") or {}
+        all_media = media.get("all") or []
+        is_video = any((m or {}).get("type") == "video" or "video" in ((m or {}).get("format") or "")
+                       for m in all_media)
+
+        def _cb(done, total):
+            if progress_callback and total:
+                try:
+                    progress_callback(min(int(done * 99 / total), 99), f"{done/1048576:.1f}MB")
+                except Exception:
+                    pass
+
+        author = ((tweet.get("author") or {}).get("screen_name")) or user
+
+        if is_video:
+            video_url = _xtw_pick_best_video(tweet)
+            if not video_url:
+                _xtw_log("abort: no h264 mp4 variant")
+                return None
+            _xtw_log(f"video: {video_url[:90]}")
+            title = f"xtw_{author}_{tid}"
+            desc = str(tweet.get("text") or "").strip()
+            if desc:
+                safe = re.sub(r'[\r\n]+', ' ', desc).strip(" ._")[:60]
+                if safe:
+                    title = safe
+            safe_title = re.sub(r'[\\/*?:"<>|\s]+', "_", title)[:60] or f"xtw_{tid}"
+            out_file = os.path.join(dl_dir, f"UD_{safe_title}.mp4")
+            if not _requests_download_retry(video_url, out_file,
+                                            {"User-Agent": _XTW_UA,
+                                             "Referer": "https://x.com/"},
+                                            progress_cb=_cb):
+                return None
+            if progress_callback:
+                try:
+                    progress_callback(100, "处理中...")
+                except Exception:
+                    pass
+            size = os.path.getsize(out_file)
+            if size < 100 * 1024:
+                _xtw_log(f"file too small ({size}B), suspected risk response")
+                try:
+                    os.remove(out_file)
+                except Exception:
+                    pass
+                return None
+            # 验证 MP4 魔数
+            with open(out_file, "rb") as f:
+                head = f.read(12)
+            if b"ftyp" not in head:
+                _xtw_log(f"not mp4: {head!r}")
+                os.remove(out_file)
+                return None
+            _xtw_log(f"ok: {size/1048576:.1f}MB direct mp4 (muxed)")
+            return _safe_json({
+                "success": True,
+                "needs_remux": False,  # twimg 服务端已拼好音轨
+                "filename": f"{safe_title}.mp4",
+                "path": out_file,
+                "size_mb": round(size / (1024 * 1024), 2),
+                "note": "X (Twitter) fxtwitter 直链 (h264 mp4)",
+            })
+
+        # 图片帖：photos 批量下载（走现有 files 数组协议）
+        photos = [m.get("url") for m in all_media
+                  if (m or {}).get("type") == "photo" and m.get("url")]
+        if not photos:
+            _xtw_log("abort: no media (text-only tweet)")
+            return None
+        _xtw_log(f"photos: {len(photos)}")
+        downloaded = []
+        for i, purl in enumerate(photos):
+            if purl.startswith("//"):
+                purl = "https:" + purl
+            ext = "jpg"
+            if ".png" in purl.lower():
+                ext = "png"
+            elif ".webp" in purl.lower():
+                ext = "webp"
+            fp = os.path.join(dl_dir, f"UD_xtw_{author}_{tid}_{i+1}.{ext}")
+            try:
+                resp = req.get(purl, headers={"User-Agent": _XTW_UA},
+                               stream=True, timeout=30, proxies={})
+                resp.raise_for_status()
+                with open(fp, "wb") as f:
+                    for chunk in resp.iter_content(1 << 16):
+                        f.write(chunk)
+                downloaded.append(fp)
+            except Exception as e:
+                _xtw_log(f"photo {i+1} failed: {type(e).__name__}: {str(e)[:80]}")
+            if progress_callback:
+                try:
+                    progress_callback(min(int((i + 1) * 99 / len(photos)), 99),
+                                      f"{i+1}/{len(photos)} 图")
+                except Exception:
+                    pass
+        if not downloaded:
+            return None
+        total_size = sum(os.path.getsize(p) for p in downloaded)
+        return _safe_json({
+            "success": True,
+            "filename": f"xtw_{author}_{tid} ({len(downloaded)}张图)",
+            "path": downloaded[0],
+            "files": downloaded,
+            "size_mb": round(total_size / (1024 * 1024), 2),
+            "note": "X (Twitter) fxtwitter 图片直链",
+        })
+    except Exception as e:
+        _xtw_log(f"abort: unexpected {type(e).__name__}: {str(e)[:200]}")
+        return None
 
 
 _TIKTOK_UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Mobile Safari/537.36"
@@ -1641,6 +1851,22 @@ def analyze_url(url):
                 if parsed.get("is_image"):
                     return xhs_result  # 返回错误（is_image=True 会让前端展示图片）
             # fall through to yt-dlp as last resort
+
+        # X (Twitter) 特殊处理：识别阶段不跑 yt-dlp（其 TwitterIE 网页抓取在模拟器
+        # Chaquopy 有代理来源问题且慢），确认链接形态即放行，真实解析留给下载阶段
+        # _xtw_download。与 TikTok 同款「形态放行」策略。
+        if "x.com" in domain or "twitter.com" in domain:
+            ids = _xtw_extract(url)
+            title = f"xtw_{ids[1]}" if ids else "xtw_video"
+            return _safe_json({
+                "success": True,
+                "title": title[:200],
+                "duration": 0,
+                "uploader": ids[0] if ids else "",
+                "thumbnail": "",
+                "formats_count": 1,
+                "ext": "mp4",
+            })
 
         # TikTok 特殊处理：识别阶段不跑 yt-dlp（ impersonation 警告+耗时），确认
         # 链接形态即放行，真实解析留给下载阶段 _tiktok_download。
@@ -1898,6 +2124,22 @@ def download_video(url, progress_callback=None):
                 "bestaudio[ext=m4a]/bestaudio",
                 opts, progress_callback)
 
+        elif "x.com" in domain or "twitter.com" in domain:
+            # X (Twitter) 专管线：fxtwitter 开放 API 变体链 → h264 mp4 直下
+            # （年龄限制帖官方页面只有模糊墓碑，guest token GraphQL 也是 tombstone，
+            # fxtwitter 是免登录全量源；PC + 模拟器双验证，纯 requests 无 WebView）。
+            xtw = _xtw_download(url, dl_dir, progress_callback)
+            if xtw:
+                return xtw
+            # 降级 yt-dlp 通用路径（锁 h264）
+            if has_ff:
+                opts["format"] = "best[vcodec^=h264][acodec!=none]/download"
+            else:
+                return _two_pass_streams(
+                    url, dl_dir,
+                    "bestvideo[vcodec^=avc1][ext=mp4]/bestvideo[vcodec^=avc1]/bestvideo[ext=mp4]/bestvideo",
+                    "bestaudio[ext=m4a]/bestaudio",
+                    opts, progress_callback)
         elif "tiktok.com" in domain:
             # TikTok 专管线：短链/长链 → yt-dlp TikTokIE 自执行下载。
             # 直链不能自己下（CDN 403，需 yt-dlp 内置 tk=tt_chain_token 请求链），
@@ -2483,6 +2725,7 @@ def detect_platform(url):
         "youtube": ["youtube.com", "youtu.be"],
         "douyin": ["douyin.com", "iesdouyin.com"],
         "tiktok": ["tiktok.com", "vt.tiktok.com"],
+        "x": ["x.com", "twitter.com", "t.co"],
         "kuaishou": ["kuaishou.com"],
         "xiaohongshu": ["xiaohongshu.com", "xhslink.com", "xhslink.cn"],
         "weibo": ["weibo.com", "weibo.cn"],

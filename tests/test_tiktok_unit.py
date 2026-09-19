@@ -26,10 +26,10 @@ def test_shortlink_parse():
 
 
 def test_download_format_expr():
-    # format 表达式锁 h264（bytevc1=h265 MediaMuxer 不支持）
+    # format 表达式锁 h264（bytevc1=h265 MediaMuxer 不支持）；yt-dlp 降级路径为赋值式 opts["format"]
     import re
     src = open(downloader.__file__, encoding="utf-8").read()
-    assert '"format": "best[vcodec^=h264][acodec!=none]/download"' in src
+    assert 'opts["format"] = "best[vcodec^=h264][acodec!=none]/download"' in src
     assert '"format": "download/best[vcodec^=avc1]' not in src
     print("download format expr OK")
 
