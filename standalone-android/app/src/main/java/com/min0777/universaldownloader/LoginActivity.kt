@@ -140,6 +140,10 @@ class LoginActivity : AppCompatActivity() {
         // 桌面 UA 渲染正常、扫码二维码组件真实渲染（2026-09-19 桌面 Chrome 实测确认）。
         // 无独立登录域名可用，同抖音模式：加载主页 + onPageFinished 自动点「登录」。
         "yuanbao" -> "https://yuanbao.tencent.com"
+        // YouTube：accounts.google.com 登录页（独立登录域名，无弹窗注入需求），
+        // 登录后 cookie 存 .youtube.com 域（下载时 _yt_cookie_header 取）。
+        // 登录成功后 Google 会 302 回 youtube.com 主页，getMainUrl 导航确保记录。
+        "youtube" -> "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fwww.youtube.com%2F"
         else -> "https://www.bilibili.com"
     }
 
@@ -149,12 +153,15 @@ class LoginActivity : AppCompatActivity() {
         "douyin" -> "https://www.douyin.com/"
         // 元宝 cookie 存 .tencent.com 域（hy_user/hy_token），主域导航确保记录
         "yuanbao" -> "https://yuanbao.tencent.com/"
+        // YouTube cookie 存 .youtube.com 域（SID/SAPISID 等），主域导航确保记录
+        "youtube" -> "https://www.youtube.com/"
         else -> "https://www.bilibili.com/"
     }
 
     private fun getPlatformUA(platform: String): String = when (platform) {
         // 小红书/抖音/元宝用桌面UA：移动UA会被跳转App推广页/下载引导页
-        "xiaohongshu", "douyin", "yuanbao" -> "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
+        // YouTube 也用桌面UA：移动UA会被引导「打开应用」
+        "xiaohongshu", "douyin", "yuanbao", "youtube" -> "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
         else -> "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Mobile Safari/537.36"
     }
 
@@ -165,6 +172,7 @@ class LoginActivity : AppCompatActivity() {
         "weibo" -> "登录 微博"
         "kuaishou" -> "登录 快手"
         "yuanbao" -> "登录 腾讯元宝（微信视频号下载需要）"
+        "youtube" -> "登录 YouTube（可选，会员登录后可下载会员级画质）"
         else -> "平台登录"
     }
 

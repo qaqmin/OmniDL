@@ -119,18 +119,48 @@ def _bili_log(msg):
         pass
 
 
-def _requests_download_retry(url, filepath, headers, tries=3, progress_cb=None):
-    """requests 流式下载，带重试（设备 SSL EOF 属瞬态网络抖动；PC 同 SESSDATA 已证流可用）"""
+def _requests_download_retry(url, filepath, headers, tries=3, progress_cb=None, resume=True):
+    """requests 流式下载，带重试 + Range 断点续传。
+
+    resume=True 时：本地已有半截文件则带 Range 头续传（服务端须支持 Accept-Ranges，
+    响应 206 续写 / 200 全量重写），避免大文件（4K 视频/HLS 整段）失败从头下。
+    设备 SSL EOF 属瞬态网络抖动；续传后仍有校验：206 响应的 Content-Range 总量
+    与已有文件大小对不上则弃用续传重下。"""
     import requests as req
     import time
     last_err = None
     for attempt in range(1, tries + 1):
         try:
-            resp = req.get(url, headers=headers, stream=True, timeout=30)
+            req_headers = dict(headers or {})
+            existing = 0
+            if resume and os.path.exists(filepath):
+                existing = os.path.getsize(filepath)
+                if existing > 0:
+                    req_headers["Range"] = f"bytes={existing}-"
+            resp = req.get(url, headers=req_headers, stream=True, timeout=30)
             resp.raise_for_status()
-            total = int(resp.headers.get("content-length", 0))
-            done = 0
-            with open(filepath, "wb") as f:
+            if existing > 0:
+                if resp.status_code == 206:
+                    # 校验续传起点：Content-Range "bytes start-end/total"
+                    cr = resp.headers.get("Content-Range", "")
+                    m = re.search(r"bytes\s+(\d+)-(\d+)/(\d+)", cr)
+                    if m and int(m.group(1)) != existing:
+                        _bili_log(f"resume mismatch: server start={m.group(1)} local={existing}, restart")
+                        existing = 0
+                        resp.close()
+                        # 弃用续传：本 attempt 内直接重取（不带 Range），不消耗重试次数
+                        try:
+                            resp = req.get(url, headers=headers, stream=True, timeout=30)
+                            resp.raise_for_status()
+                        except Exception:
+                            raise
+                elif resp.status_code == 200:
+                    # 服务端不支持 Range，全量重写
+                    _bili_log(f"resume unsupported (200), restart from 0")
+                    existing = 0
+            total = int(resp.headers.get("content-length", 0)) + existing
+            done = existing
+            with open(filepath, "ab" if existing else "wb") as f:
                 for chunk in resp.iter_content(1 << 16):
                     f.write(chunk)
                     done += len(chunk)
@@ -143,9 +173,12 @@ def _requests_download_retry(url, filepath, headers, tries=3, progress_cb=None):
         except Exception as e:
             last_err = e
             _bili_log(f"download attempt {attempt}/{tries} failed: {type(e).__name__}: {str(e)[:120]}")
+            # 保留半截文件供续传；仅 4xx 明确拒绝（403/404/410 等永久错误）时清掉
             try:
                 if os.path.exists(filepath):
-                    os.remove(filepath)  # 清掉半截文件再重试
+                    status = getattr(getattr(e, "response", None), "status_code", 0)
+                    if status and status < 500:
+                        os.remove(filepath)
             except Exception:
                 pass
             if attempt < tries:
@@ -678,15 +711,51 @@ def _missav_download_hls(m3u8_url, dl_dir, safe_title, progress_callback=None):
     s.headers.update({"User-Agent": _MISSAV_UA, "Referer": "https://missav.ws/"})
 
     ts_file = os.path.join(dl_dir, f"UD_{safe_title}.ts")
+    # 分片断点续传：manifest 记录已下载分片 URL（md5 去重跨次任务），重跑时
+    # 跳过已完成分片、追加写入；全部完成或校验失败时清 manifest。
+    import hashlib
+    m3u8_key = hashlib.md5(m3u8_url.encode("utf-8")).hexdigest()[:12]
+    manifest = os.path.join(dl_dir, f".ud_hls_{m3u8_key}.json")
+    done_urls = set()
+    if os.path.exists(ts_file) and os.path.exists(manifest):
+        try:
+            with open(manifest, "r", encoding="utf-8") as mf:
+                md = json.load(mf)
+            if md.get("m3u8") == m3u8_url:
+                done_urls = set(md.get("done", []))
+                _missav_log(f"resume: {len(done_urls)}/{len(segs)} segments done")
+            else:
+                done_urls = set()  # m3u8 变了，半截 ts 作废重下
+        except Exception:
+            done_urls = set()
+    elif os.path.exists(ts_file) and not os.path.exists(manifest):
+        os.remove(ts_file)  # 无 manifest 的残留 ts 不可信，重下
+
     total = len(segs)
-    with open(ts_file, "wb") as f:
+    resume_from = len(done_urls)
+    with open(ts_file, "ab" if resume_from else "wb") as f:
         for i, seg in enumerate(segs):
+            if seg in done_urls:
+                if progress_callback and total:
+                    try:
+                        progress_callback(min(int((i + 1) * 99 / total), 99), f"{i+1}/{total} 分片(续传)")
+                    except Exception:
+                        pass
+                continue
             ok = False
             for attempt in range(4):
                 try:
                     r = s.get(seg, timeout=30)
                     if r.status_code == 200 and len(r.content) > 0:
                         f.write(r.content)
+                        done_urls.add(seg)
+                        # 每 5 片持久化一次 manifest（中断后最多丢 5 片）
+                        if i % 5 == 0:
+                            try:
+                                with open(manifest, "w", encoding="utf-8") as mf:
+                                    json.dump({"m3u8": m3u8_url, "done": list(done_urls)}, mf)
+                            except Exception:
+                                pass
                         ok = True
                         break
                 except Exception as e:
@@ -694,14 +763,21 @@ def _missav_download_hls(m3u8_url, dl_dir, safe_title, progress_callback=None):
                         _missav_log(f"seg {i} failed: {type(e).__name__}")
                 time.sleep(1)
             if not ok:
-                try: os.remove(ts_file)
-                except Exception: pass
+                # 保留半截文件 + manifest 供下次续传
+                try:
+                    with open(manifest, "w", encoding="utf-8") as mf:
+                        json.dump({"m3u8": m3u8_url, "done": list(done_urls)}, mf)
+                except Exception:
+                    pass
                 return None
             if progress_callback and total:
                 try:
                     progress_callback(min(int((i + 1) * 99 / total), 99), f"{i+1}/{total} 分片")
                 except Exception:
                     pass
+
+    try: os.remove(manifest)  # 全部完成，清 manifest
+    except Exception: pass
 
     size = os.path.getsize(ts_file)
     if size < 100 * 1024:
@@ -952,15 +1028,49 @@ def _avbebe_download_hls(m3u8_url, dl_dir, safe_title, progress_callback=None):
     s.headers.update({"User-Agent": _AVBEBE_UA, "Referer": "https://avbebe.com/"})
 
     ts_file = os.path.join(dl_dir, f"UD_{safe_title}.ts")
+    # 分片断点续传：同 missav _download_hls 的 manifest 方案
+    import hashlib
+    m3u8_key = hashlib.md5(m3u8_url.encode("utf-8")).hexdigest()[:12]
+    manifest = os.path.join(dl_dir, f".ud_hls_{m3u8_key}.json")
+    done_urls = set()
+    if os.path.exists(ts_file) and os.path.exists(manifest):
+        try:
+            with open(manifest, "r", encoding="utf-8") as mf:
+                md = json.load(mf)
+            if md.get("m3u8") == m3u8_url:
+                done_urls = set(md.get("done", []))
+                _avbebe_log(f"resume: {len(done_urls)}/{len(segs)} segments done")
+            else:
+                done_urls = set()
+        except Exception:
+            done_urls = set()
+    elif os.path.exists(ts_file) and not os.path.exists(manifest):
+        os.remove(ts_file)  # 无 manifest 的残留 ts 不可信，重下
+
     total = len(segs)
-    with open(ts_file, "wb") as f:
+    resume_from = len(done_urls)
+    with open(ts_file, "ab" if resume_from else "wb") as f:
         for i, seg in enumerate(segs):
+            if seg in done_urls:
+                if progress_callback and total:
+                    try:
+                        progress_callback(min(int((i + 1) * 99 / total), 99), f"{i+1}/{total} 分片(续传)")
+                    except Exception:
+                        pass
+                continue
             ok = False
             for attempt in range(4):
                 try:
                     r = s.get(seg, timeout=30)
                     if r.status_code == 200 and len(r.content) > 0:
                         f.write(_avbebe_strip_png(r.content))
+                        done_urls.add(seg)
+                        if i % 5 == 0:
+                            try:
+                                with open(manifest, "w", encoding="utf-8") as mf:
+                                    json.dump({"m3u8": m3u8_url, "done": list(done_urls)}, mf)
+                            except Exception:
+                                pass
                         ok = True
                         break
                 except Exception as e:
@@ -968,14 +1078,20 @@ def _avbebe_download_hls(m3u8_url, dl_dir, safe_title, progress_callback=None):
                         _avbebe_log(f"seg {i} failed: {type(e).__name__}")
                 time.sleep(1)
             if not ok:
-                try: os.remove(ts_file)
-                except Exception: pass
+                try:
+                    with open(manifest, "w", encoding="utf-8") as mf:
+                        json.dump({"m3u8": m3u8_url, "done": list(done_urls)}, mf)
+                except Exception:
+                    pass
                 return None
             if progress_callback and total:
                 try:
                     progress_callback(min(int((i + 1) * 99 / total), 99), f"{i+1}/{total} 分片")
                 except Exception:
                     pass
+
+    try: os.remove(manifest)  # 全部完成，清 manifest
+    except Exception: pass
 
     size = os.path.getsize(ts_file)
     if size < 100 * 1024:
@@ -2184,6 +2300,101 @@ def _tiktok_find_video(data):
     return None
 
 
+# ========== YouTube 专属管线 ==========
+
+def _yt_log(msg):
+    try:
+        print(f"[youtube] {msg}", flush=True)
+    except Exception:
+        pass
+
+
+def _yt_extract_id(url):
+    """youtu.be/VIDEOID、youtube.com/watch?v=、/shorts/、/embed/ → 视频ID；否则 None"""
+    m = re.search(r'youtu\.be/([A-Za-z0-9_-]{11})', url)
+    if m:
+        return m.group(1)
+    m = re.search(r'youtube\.com/(?:watch\?[^#]*v=|shorts/|embed/|live/)([A-Za-z0-9_-]{11})', url)
+    return m.group(1) if m else None
+
+
+def _yt_cookie_header():
+    """YouTube 登录 cookie（Kotlin YouTube WebView 登录入口捕获，存 .youtube.com 域）"""
+    ck = _get_cookies("youtube.com")
+    if not ck:
+        ck = _get_cookies("m.youtube.com")
+    return ck or ""
+
+
+def _yt_download(url, dl_dir, progress_callback=None, base_opts=None):
+    """YouTube 专管线（标准最高码率，不追 Premium 增强码率）。
+
+    yt-dlp 路径 + YouTube 特化：
+    ① 代理注入：YouTube 需代理环境，requests 全局代理环境变量 yt-dlp 也会读
+      （http_proxy/https_proxy），无需额外处理；显式补 proxy 选项兜底。
+    ② 登录 cookie：WebView 登录口捕获的 .youtube.com cookie 注入（有会员的
+      用户登录后可拿会员级流；无登录拿标准最高，降级安全）。
+    ③ 格式策略：标准最高码率 h264+ac 优先（MediaMuxer/FFmpegKit 兼容），
+      格式链 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best'；
+      ffmpeg 可用走单次合并，无 ffmpeg 走 _two_pass_streams 双流交 MediaMuxer。
+    ④ Po Token / JS runtime：新 yt-dlp  warn 缺 JS runtime 时部分格式缺失
+      （visionos 客户端仍可拿 1080p）；Chaquopy 无 node，属已知限制，
+      拿不到时降级 m3u8 流（yt-dlp 自处理）。
+    返回 needs_remux JSON（has_ff=True 时已合并出完整 mp4，needs_remux=False）。
+    """
+    _yt_log(f"enter: url={url[:80]}")
+    try:
+        from yt_dlp import YoutubeDL
+
+        opts = dict(base_opts or {})
+        opts.update({
+            "outtmpl": os.path.join(dl_dir, "UD_yt_%(id)s.%(ext)s"),
+            "max_filesize": 2 * 1024 * 1024 * 1024,  # YouTube 上限放宽到 2GB
+        })
+
+        # 登录 cookie 注入（可选：未登录拿标准最高，登录拿会员级流）
+        ck = _yt_cookie_header()
+        if ck:
+            opts["http_headers"] = dict(opts.get("http_headers") or {}, Cookie=ck)
+            _yt_log("login cookie injected")
+
+        has_ff = _has_ffmpeg()
+        if has_ff:
+            opts["ffmpeg_location"] = os.environ.get("UD_FFMPEG_PATH") or "ffmpeg"
+
+        # 标准最高码率格式链：h264+m4a 优先（兼容性最好），VP9/AV1 兜底，last best
+        opts["format"] = ("bestvideo[ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/"
+                          "bestvideo+bestaudio/best")
+        # 网络抖动重试：设备/PC 环境 SSL EOF 属瞬态，yt-dlp 内置 10 次重试
+        # （含 Range 断点续传——yt-dlp 的 .part 机制自带续传）
+        opts["retries"] = 10
+        opts["fragment_retries"] = 10
+        opts["continuedl"] = True  # .part 断点续传（默认开，显式声明）
+
+        with YoutubeDL(opts) as ydl:
+            ydl.extract_info(url, download=True)
+
+        # 产物查找：按 outtmpl 前缀匹配（本次时间戳之后的最新文件）
+        vid = _yt_extract_id(url) or "yt"
+        f = _pick_newest_by_template(dl_dir, "UD_yt_", ("mp4", "mkv", "webm", "m4a"))
+        if not f:
+            _yt_log("no output file found")
+            return None
+        ext = os.path.splitext(f)[1].lower().strip(".")
+        needs_remux = ext in ("m4a", "webm", "mkv")  # 单流/非mp4容器需拼装
+        _yt_log(f"done: {os.path.basename(f)}")
+        return _safe_json({
+            "success": True,
+            "files": [f],
+            "needs_remux": needs_remux,
+            "title": os.path.basename(f),
+            "platform": "youtube",
+        })
+    except Exception as e:
+        _yt_log(f"failed: {type(e).__name__}: {str(e)[:160]}")
+        return None
+
+
 def _tiktok_download(url, dl_dir, progress_callback=None, base_opts=None):
     """
     TikTok 专管线（纯 Python 自研，PC + 模拟器双验证）：
@@ -2322,6 +2533,22 @@ def analyze_url(url):
                 if parsed.get("is_image"):
                     return xhs_result  # 返回错误（is_image=True 会让前端展示图片）
             # fall through to yt-dlp as last resort
+
+        # YouTube 特殊处理：识别阶段不跑 yt-dlp（需 JS runtime 且慢），确认链接
+        # 形态即放行，真实解析留给下载阶段 _yt_download。与 TikTok 同款「形态放行」。
+        if "youtube.com" in domain or "youtu.be" in domain:
+            vid = _yt_extract_id(url)
+            if vid:
+                return _safe_json({
+                    "success": True,
+                    "title": f"yt_{vid}",
+                    "duration": 0,
+                    "uploader": "",
+                    "thumbnail": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+                    "formats_count": 1,
+                    "ext": "mp4",
+                })
+            # 非标准形态（playlist 等）fall through yt-dlp
 
         # X (Twitter) 特殊处理：识别阶段不跑 yt-dlp（其 TwitterIE 网页抓取在模拟器
         # Chaquopy 有代理来源问题且慢），确认链接形态即放行，真实解析留给下载阶段
@@ -2580,7 +2807,23 @@ def download_video(url, progress_callback=None):
             opts["ffmpeg_location"] = os.environ.get("UD_FFMPEG_PATH") or "ffmpeg"
 
         # === 平台特化 format ===
-        if "bilibili.com" in domain:
+        if "youtube.com" in domain or "youtu.be" in domain:
+            # YouTube 专管线（标准最高码率）：yt-dlp + 特化 format 链（h264+m4a 优先），
+            # WebView 登录 cookie 注入（可选，登录拿会员级流）。失败降级通用路径。
+            yt = _yt_download(url, dl_dir, progress_callback, opts)
+            if yt:
+                return yt
+            # 降级：通用 yt-dlp 路径
+            if has_ff:
+                opts["format"] = "bestvideo+bestaudio/best"
+            else:
+                return _two_pass_streams(
+                    url, dl_dir,
+                    "bestvideo[ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/bestvideo[ext=mp4]/bestvideo",
+                    "bestaudio[ext=m4a]/bestaudio",
+                    opts, progress_callback)
+
+        elif "bilibili.com" in domain:
             # 4K 路径优先：直接以 playurl 实际下发为准（SESSDATA+qn=120+fourk=1，
             # 严格筛 id==120 流），不用猜 yt-dlp 元数据（元数据里的 2160 流可能是
             # 需 VIP 的 HEVC Main10，实际不可下载）。拿不到（非VIP/无限免/无4K片源）

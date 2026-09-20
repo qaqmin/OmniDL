@@ -177,6 +177,20 @@
             android:text="元宝"
             android:textColor="#3C7BFF"
             android:textSize="11sp" />
+
+        <TextView
+            android:id="@+id/btnLoginYoutube"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/bg_login_btn"
+            android:clickable="true"
+            android:focusable="true"
+            android:paddingHorizontal="10dp"
+            android:paddingVertical="4dp"
+            android:text="YouTube"
+            android:textColor="#FF0000"
+            android:textSize="11sp" />
     </LinearLayout>
 
     <!-- 解析结果 -->
