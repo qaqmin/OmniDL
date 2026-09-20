@@ -2371,6 +2371,13 @@ def _yt_download(url, dl_dir, progress_callback=None, base_opts=None):
         opts["fragment_retries"] = 10
         opts["continuedl"] = True  # .part 断点续传（默认开，显式声明）
 
+        if not has_ff:
+            # 无 ffmpeg（Android Chaquopy）：双流单遍下载（视频 mp4 + 音频 m4a），
+            # 交 Kotlin MediaMerger/FFmpegKit 拼装。合并格式在此直接报
+            # "ffmpeg is not installed"（模拟器实测），必须分流。
+            opts["format"] = ("bestvideo[ext=mp4][vcodec^=avc1]/"
+                              "bestvideo[ext=mp4]/bestvideo")
+
         with YoutubeDL(opts) as ydl:
             ydl.extract_info(url, download=True)
 
@@ -2387,6 +2394,9 @@ def _yt_download(url, dl_dir, progress_callback=None, base_opts=None):
             "success": True,
             "files": [f],
             "needs_remux": needs_remux,
+            "filename": os.path.basename(f),
+            "path": f,
+            "size_mb": round(os.path.getsize(f) / (1024 * 1024), 2),
             "title": os.path.basename(f),
             "platform": "youtube",
         })
