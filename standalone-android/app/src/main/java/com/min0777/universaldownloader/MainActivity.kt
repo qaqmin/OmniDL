@@ -223,6 +223,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnLoginDouyin.setOnClickListener { openLogin("douyin") }
         binding.btnLoginYuanbao.setOnClickListener { openLogin("yuanbao") }
         binding.btnLoginYoutube.setOnClickListener { openLogin("youtube") }
+        binding.btnLoginInstagram.setOnClickListener { openLogin("instagram") }
     }
 
     private fun openLogin(platform: String) {

@@ -1555,6 +1555,14 @@ def normalize_url(url):
         if m:
             return f"https://x.com/{m.group(1)}/status/{m.group(2)}"
 
+    # Instagram: 去追踪参数（igsh/utm_*），统一路径形态
+    if "instagram.com" in netloc:
+        m = re.search(r'instagram\.com/(?:[^/]+/)?(p|reel|reels|tv)/([A-Za-z0-9_-]+)', url)
+        if m:
+            kind = "reel" if m.group(1) in ("reel", "reels") else m.group(1)
+            return f"https://www.instagram.com/{kind}/{m.group(2)}/"
+        return url   # 主页/探索/stories 等透传
+
     return url
 
 
@@ -2405,6 +2413,140 @@ def _yt_download(url, dl_dir, progress_callback=None, base_opts=None):
         return None
 
 
+# ========== Instagram 专属管线 ==========
+# A 线定义（docs/design_instagram.md）：单账号 + yt-dlp InstagramIE（不自研 GraphQL）。
+# cookie 由 WebView 登录入口捕获，双域 fallback（.instagram.com / www.instagram.com）。
+# 风控收紧：Instagram 对高频请求会 429 / challenge，retries=2（对比 YouTube 的 10），
+# 不做外层循环重试，一次失败即 return None 交上层降级链。
+
+def _ig_log(msg):
+    try:
+        print(f"[instagram] {msg}", flush=True)
+    except Exception:
+        pass
+
+
+def _ig_extract_id(url):
+    """instagram.com/(p|reel|reels|tv)/{shortcode} → shortcode；否则 None
+    兼容 /{username}/p/{code}/ 前缀形态"""
+    m = re.search(r'instagram\.com/(?:[^/?#]+/)?(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)', url)
+    return m.group(1) if m else None
+
+
+def _ig_cookie_header():
+    """Instagram 登录 cookie（WebView 登录入口捕获）。
+    双域尝试：cookie 可能记在 .instagram.com 或 www.instagram.com。"""
+    ck = _get_cookies("instagram.com")
+    if not ck:
+        ck = _get_cookies("www.instagram.com")
+    return ck or ""
+
+
+def _ig_download(url, dl_dir, progress_callback=None, base_opts=None):
+    """Instagram 专管线（A 线：单账号 + yt-dlp + WebView 登录 cookie）。
+
+    结构对齐 _yt_download，差异：
+    ① cookie 双保险：http_headers["Cookie"] + cookiefile（Netscape，
+       域必须精确匹配请求 host www.instagram.com——不以 . 开头按精确匹配，
+       误用 instagram.com 会导致 cookie 静默失效，见设计 §4.2）。
+    ② 格式策略：Instagram 通常单文件 mp4，'best[ext=mp4]/best' 单文件直下，
+       无 ffmpeg 也直接可用（needs_remux=False）。
+    ③ 风控收紧：retries=2 / fragment_retries=2 / continuedl=True，
+       不设 sleep_interval（单次下载），不做循环重试。
+    ④ 产物收集：视频单文件按 UD_ig_ 模板；图片/carousel 多文件按前缀+min_mtime
+       收集（魔数校验，参考 _wx_download）。
+    失败 return None 作降级信号（上层降级通用 yt-dlp）。
+    """
+    _ig_log(f"enter: url={url[:80]}")
+    try:
+        from yt_dlp import YoutubeDL
+
+        opts = dict(base_opts or {})
+        opts.update({
+            "outtmpl": os.path.join(dl_dir, "UD_ig_%(id)s.%(ext)s"),
+            "max_filesize": 500 * 1024 * 1024,
+        })
+
+        # cookie 注入（双保险：header + cookiefile）
+        ck = _ig_cookie_header()
+        if ck:
+            opts["http_headers"] = dict(opts.get("http_headers") or {}, Cookie=ck)
+            _ig_log("login cookie injected (header)")
+        # cookiefile 域必须精确匹配请求 host：www.instagram.com（设计 §4.2 坑）
+        cf = _cookies_file("www.instagram.com")
+        if cf:
+            opts["cookiefile"] = cf
+            _ig_log("login cookie injected (cookiefile)")
+
+        has_ff = _has_ffmpeg()
+        if has_ff:
+            opts["ffmpeg_location"] = os.environ.get("UD_FFMPEG_PATH") or "ffmpeg"
+
+        # 格式策略：Instagram 通常单文件 mp4（无需分轨，无 ffmpeg 直接可用）
+        opts["format"] = "best[ext=mp4]/best"
+        # 风控收紧：低重试（对比 YouTube 的 10），不轮询
+        opts["retries"] = 2
+        opts["fragment_retries"] = 2
+        opts["continuedl"] = True
+
+        with YoutubeDL(opts) as ydl:
+            ydl.extract_info(url, download=True)
+
+        # 产物收集：先视频单文件，无则按图片多文件收集（carousel）
+        code = _ig_extract_id(url) or "ig"
+        f = _pick_newest_by_template(dl_dir, "UD_ig_", ("mp4", "mkv", "webm", "m4a"))
+        if f:
+            files = [f]
+        else:
+            # 图片多文件收集：本轮新增 UD_ig_* 图片（魔数校验，参考 _wx_download）
+            import time as _time
+            min_mtime = _time.time() - 300
+            files = []
+            for name in sorted(os.listdir(dl_dir)):
+                if not name.startswith("UD_ig_"):
+                    continue
+                fp = os.path.join(dl_dir, name)
+                ext = os.path.splitext(name)[1].lower().strip(".")
+                if ext not in ("jpg", "jpeg", "png", "webp"):
+                    continue
+                if os.path.getmtime(fp) < min_mtime or os.path.getsize(fp) < 1024:
+                    continue
+                with open(fp, "rb") as fh:
+                    head = fh.read(12)
+                ok = (head[:2] == b"\xff\xd8" or head[:8] == b"\x89PNG\r\n\x1a\n"
+                      or head[:4] == b"RIFF" or head[8:12] == b"WEBP")
+                if ok:
+                    files.append(fp)
+            if not files:
+                _ig_log("no output file found")
+                return None
+        total = sum(os.path.getsize(x) for x in files)
+        _ig_log(f"done: {len(files)} file(s)")
+        return _safe_json({
+            "success": True,
+            "files": files,
+            "filename": f"ig_{code} ({len(files)}文件)" if len(files) > 1 else os.path.basename(files[0]),
+            "path": files[0],
+            "needs_remux": False,     # Instagram 单文件 mp4 / 纯图片
+            "size_mb": round(total / (1024 * 1024), 2),
+            "title": os.path.basename(files[0]),
+            "platform": "instagram",
+        })
+    except Exception as e:
+        msg = str(e)
+        # 友好原因分类（供上层文案，设计 §4.3）
+        low = msg.lower()
+        if any(k in low for k in ("login", "rate", "429", "challenge")):
+            _ig_log("failed: login required / rate limit — 请先登录 Instagram")
+        elif any(k in low for k in ("not available", "private")):
+            _ig_log("failed: post private or unavailable")
+        elif any(k in low for k in ("ssl", "timeout", "connection")):
+            _ig_log("failed: network error")
+        else:
+            _ig_log(f"failed: {type(e).__name__}: {msg[:160]}")
+        return None
+
+
 def _tiktok_download(url, dl_dir, progress_callback=None, base_opts=None):
     """
     TikTok 专管线（纯 Python 自研，PC + 模拟器双验证）：
@@ -2597,6 +2739,21 @@ def analyze_url(url):
                 "formats_count": 1,
                 "ext": "mp4",
             })
+
+        # Instagram 特殊处理：识别阶段不跑 yt-dlp（InstagramIE 强依赖登录 cookie，
+        # 未登录必失败 → btnDownload 永不 enable → 下载阶段专管线死锁不可达）。
+        # 识别只确认 /p/ /reel/ /reels/ /tv/ 形态即放行，真实解析留给 _ig_download。
+        # 与抖音/西瓜同款「形态放行」机制。
+        if "instagram.com" in domain:
+            code = _ig_extract_id(url)
+            if code:
+                return _safe_json({
+                    "success": True,
+                    "title": f"ig_{code}"[:200],
+                    "duration": 0, "uploader": "", "thumbnail": "",
+                    "formats_count": 1, "ext": "mp4",
+                })
+            # 非帖子形态（主页/探索/话题）fall through yt-dlp
 
         # 抖音/西瓜特殊处理：识别阶段不跑 yt-dlp（DouyinIE/IxiguaIE 强依赖 fresh
         # cookies，识别必失败 → btnDownload 永不 enable → 下载阶段直链管线死锁不可达）。
@@ -2830,6 +2987,23 @@ def download_video(url, progress_callback=None):
                 return _two_pass_streams(
                     url, dl_dir,
                     "bestvideo[ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/bestvideo[ext=mp4]/bestvideo",
+                    "bestaudio[ext=m4a]/bestaudio",
+                    opts, progress_callback)
+
+        elif "instagram.com" in domain:
+            # Instagram 专管线（A 线：单账号 + yt-dlp + WebView 登录 cookie）。
+            # 主路径 _ig_download；失败降级通用 yt-dlp（无 cookie 的公开帖可能可下）。
+            # 风控约束：低重试、友好提示，不做高频重试（设计 §4.3）。
+            ig = _ig_download(url, dl_dir, progress_callback, opts)
+            if ig:
+                return ig
+            # 降级：通用 yt-dlp（h264 优先，兼容 MediaMuxer）
+            if has_ff:
+                opts["format"] = "best[ext=mp4]/best"
+            else:
+                return _two_pass_streams(
+                    url, dl_dir,
+                    "bestvideo[vcodec^=avc1][ext=mp4]/bestvideo[vcodec^=avc1]/bestvideo[ext=mp4]/bestvideo",
                     "bestaudio[ext=m4a]/bestaudio",
                     opts, progress_callback)
 
@@ -3432,6 +3606,12 @@ def download_image(url):
             wx = _wx_download(url, dl_dir, None)
             if wx:
                 return wx
+
+        # Instagram 帖子/Reels 链接：走 _ig_download（图片/carousel/视频统一处理）
+        if "instagram.com" in url:
+            ig = _ig_download(url, dl_dir, None, _ytdlp_base_opts())
+            if ig:
+                return ig
 
         url_hash = hashlib.md5(url.encode()).hexdigest()[:10]
         headers = {"User-Agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36"}
