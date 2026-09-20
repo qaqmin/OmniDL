@@ -24,6 +24,8 @@ class LoginActivity : AppCompatActivity() {
         setContentView(R.layout.activity_login)
 
         val platform = intent.getStringExtra("platform") ?: "bilibili"
+        // 恢复备份 cookie（App 数据被清时自动还原，防重复登录触发风控）
+        val restored = restoreBackupCookie(this, platform)
         val loginUrl = getLoginUrl(platform)
         val title = getPlatformTitle(platform)
 
@@ -33,6 +35,9 @@ class LoginActivity : AppCompatActivity() {
         btnDone = findViewById(R.id.btnLoginDone)
 
         tvTitle.text = title
+        if (restored) {
+            Toast.makeText(this, "已从备份恢复登录态，无需重新登录", Toast.LENGTH_LONG).show()
+        }
 
         setupWebView(platform)
         webView.loadUrl(loginUrl)
@@ -48,6 +53,7 @@ class LoginActivity : AppCompatActivity() {
             cm.flush()
             val cookiesMain = cm.getCookie(mainUrl) ?: ""
             val cookiesLogin = cm.getCookie(loginUrl) ?: ""
+            val cookie = if (cookiesMain.isNotEmpty()) cookiesMain else cookiesLogin
             val msg = if (cookiesMain.isNotEmpty()) {
                 "登录成功！Cookies: ${cookiesMain.take(50)}..."
             } else if (cookiesLogin.isNotEmpty()) {
@@ -55,8 +61,60 @@ class LoginActivity : AppCompatActivity() {
             } else {
                 "未检测到登录Cookies，请确认已登录"
             }
+            // 备份 cookie 到公共外部存储（防 uninstall/清除数据丢失，重装后自动恢复）。
+            // 注意：App 外部目录（getExternalFilesDir）会被 pm clear 连带清除——实测。
+            // 必须放公共目录 /sdcard/cookie_backup/（pm clear 不清公共存储）。
+            if (cookie.isNotEmpty()) {
+                try {
+                    val backupDir = java.io.File(
+                        android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS),
+                        "cookie_backup"
+                    )
+                    if (!backupDir.exists()) backupDir.mkdirs()
+                    java.io.File(backupDir, "$platform.txt").writeText(cookie)
+                } catch (_: Exception) {
+                }
+            }
             Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
             finish()
+        }
+    }
+
+    companion object {
+        /** 启动登录页前恢复备份 cookie（App 数据被清时自动还原，防重复登录触发风控） */
+        fun restoreBackupCookie(context: android.content.Context, platform: String): Boolean {
+            return try {
+                val f = java.io.File(
+                    android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS),
+                    "cookie_backup/$platform.txt"
+                )
+                if (!f.exists()) return false
+                val cookie = f.readText()
+                if (cookie.isBlank()) return false
+                val mainUrl = when (platform) {
+                    "instagram" -> "https://www.instagram.com/"
+                    "youtube" -> "https://www.youtube.com/"
+                    "bilibili" -> "https://www.bilibili.com/"
+                    "xiaohongshu" -> "https://www.xiaohongshu.com/"
+                    "douyin" -> "https://www.douyin.com/"
+                    "yuanbao" -> "https://yuanbao.tencent.com/"
+                    else -> return false
+                }
+                CookieManager.getInstance().apply {
+                    setAcceptCookie(true)
+                    // 逐对 setCookie 到主域
+                    cookie.split("; ").forEach { pair ->
+                        val kv = pair.split("=", limit = 2)
+                        if (kv.size == 2) {
+                            setCookie(mainUrl, "${kv[0]}=${kv[1]}; Path=/; Domain=.${mainUrl.removePrefix("https://").trimEnd('/')}")
+                        }
+                    }
+                    flush()
+                }
+                true
+            } catch (_: Exception) {
+                false
+            }
         }
     }
 

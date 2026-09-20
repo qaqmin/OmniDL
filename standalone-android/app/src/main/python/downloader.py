@@ -2442,6 +2442,121 @@ def _ig_cookie_header():
     return ck or ""
 
 
+def _ig_media_info_download(url, dl_dir, code, progress_callback=None):
+    """media info API 主路径：shortcode → media_id → /api/v1/media/{id}/info/。
+
+    需要：HTML 抽 media_id（登录态页面内嵌 JSON）或直接从 API 拿。
+    返回 files 列表；无 cookie / 接口死 / 单帖无数据 return None 降级 yt-dlp。
+    """
+    import requests as _req
+    import json as _json
+    import time as _time
+
+    ck = _ig_cookie_header()
+    if not ck:
+        return None
+    csrf = ""
+    for pair in ck.split("; "):
+        if pair.startswith("csrftoken="):
+            csrf = pair.split("=", 1)[1]
+            break
+
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Cookie": ck,
+        "X-IG-App-ID": "936619743392459",
+        "X-Requested-With": "XMLHttpRequest",
+        "Referer": "https://www.instagram.com/",
+    }
+    if csrf:
+        headers["X-CSRFToken"] = csrf
+
+    # 1) 登录态页面 bootstrap JSON 抽 media_id（"id"/"pk":"<15位数字>"，
+    #    明文 HTML 无 mediaid 字段，bootstrap JSON 才有——实测登录态页面）
+    page = _req.get(url, headers={"User-Agent": headers["User-Agent"], "Cookie": ck}, timeout=30)
+    if page.status_code != 200:
+        _ig_log(f"page fetch {page.status_code}")
+        return None
+    media_id = None
+    for m_bs in re.finditer(r'<script type="application/json"[^>]*>([^<]{100,})</script>', page.text):
+        if "instagram" not in m_bs.group(1)[:5000] and "DS7GO9ckupb" not in m_bs.group(1):
+            continue
+        ids = re.findall(r'"(?:id|pk|media_id|mediaid)":\s*"?(\d{15,})', m_bs.group(1))
+        if ids:
+            media_id = ids[0]
+            break
+    if not media_id:
+        m_mid = re.search(r'"id":"(\d{15,})"', page.text)
+        media_id = m_mid.group(1) if m_mid else None
+    if not media_id:
+        _ig_log("media_id not found in page")
+        return None
+    _ig_log(f"media_id: {media_id}")
+
+    # 2) media info API 两路尝试：先走环境代理（模拟器→PC 代理可连但可能截断），
+    #    截断（非 JSON）再显式直连（模拟器直连 instagram 偶发 SSL EOF，多试一次）。
+    #    PC/真机无代理环境直连 200（实测 88KB JSON 正常）。
+    def _ig_api_call():
+        return _req.get(f"https://www.instagram.com/api/v1/media/{media_id}/info/", headers=headers, timeout=30)
+    r = _ig_api_call()
+    if r.status_code != 200:
+        _ig_log(f"media info {r.status_code}")
+        return None
+    if not r.text.lstrip().startswith("{"):
+        _ig_log("api response truncated via proxy, retry direct")
+        try:
+            r = _req.get(f"https://www.instagram.com/api/v1/media/{media_id}/info/", headers=headers, timeout=30, proxies={"http": None, "https": None})
+        except Exception:
+            r = _ig_api_call()
+    if r.status_code != 200:
+        _ig_log(f"media info {r.status_code}")
+        return None
+    item = r.json()["items"][0]
+    carousel = item.get("carousel_media") or [item]
+
+    files = []
+    for i, c in enumerate(carousel):
+        mt = c.get("media_type")
+        # 视频 carousel 项：video_versions 按分辨率取最大
+        vv = c.get("video_versions") or []
+        if vv:
+            best = max(vv, key=lambda x: (x.get("width", 0) or 0) * (x.get("height", 0) or 0))
+            vurl = best["url"]
+            ext = "mp4"
+        else:
+            iv = (c.get("image_versions2") or {}).get("candidates") or []
+            if not iv:
+                continue
+            best = max(iv, key=lambda x: (x.get("width", 0) or 0) * (x.get("height", 0) or 0))
+            vurl = best["url"]
+            ext = "jpg"
+        suffix = f"_{i+1}" if len(carousel) > 1 else ""
+        fp = os.path.join(dl_dir, f"UD_ig_{code}{suffix}.{ext}")
+        resp = _req.get(vurl, headers={"User-Agent": headers["User-Agent"]}, timeout=60)
+        if resp.status_code != 200:
+            _ig_log(f"item {i} download {resp.status_code}")
+            continue
+        data = resp.content
+        # 魔数校验（JPEG/PNG/WEBP/MP4），防 HTML 假产物
+        ok = (data[:2] == b"\xff\xd8" or data[:8] == b"\x89PNG\r\n\x1a\n"
+              or data[:4] == b"RIFF" or data[4:8] == b"ftyp")
+        if not ok or len(data) < 1024:
+            _ig_log(f"item {i} bad magic/size: {data[:4]}")
+            continue
+        with open(fp, "wb") as fh:
+            fh.write(data)
+        w, hgt = best.get("width"), best.get("height")
+        _ig_log(f"item {i}: {w}x{hgt} {len(data)}B")
+        files.append(fp)
+        if progress_callback is not None:
+            try:
+                progress_callback(int(100 * (i + 1) / len(carousel)), f"{i+1}/{len(carousel)}")
+            except Exception:
+                pass
+        _time.sleep(0.5)  # 风控收紧：单帖内逐张 0.5s 间隔
+    return files or None
+
+
 def _ig_download(url, dl_dir, progress_callback=None, base_opts=None):
     """Instagram 专管线（A 线：单账号 + yt-dlp + WebView 登录 cookie）。
 
@@ -2458,6 +2573,51 @@ def _ig_download(url, dl_dir, progress_callback=None, base_opts=None):
     失败 return None 作降级信号（上层降级通用 yt-dlp）。
     """
     _ig_log(f"enter: url={url[:80]}")
+    code = _ig_extract_id(url) or "ig"
+
+    # ===== 主路径：media info API（登录态，多图 carousel + 原图分辨率全量返回）=====
+    # 实测：/api/v1/media/{media_id}/info/ 带 cookie + X-IG-App-ID 返回 200，
+    # image_versions2.candidates 按分辨率取最大（1440x1920 原图，og:image 只有
+    # s640x640 裁剪缩略 25KB）；video_versions 覆盖视频 carousel 项。
+    try:
+        api_files = _ig_media_info_download(url, dl_dir, code, progress_callback)
+        if api_files:
+            total = sum(os.path.getsize(x) for x in api_files)
+            _ig_log(f"done (media info API): {len(api_files)} file(s)")
+            return _safe_json({
+                "success": True,
+                "files": api_files,
+                "filename": f"ig_{code} ({len(api_files)}文件)" if len(api_files) > 1 else os.path.basename(api_files[0]),
+                "path": api_files[0],
+                "needs_remux": False,
+                "size_mb": round(total / (1024 * 1024), 2),
+                "title": os.path.basename(api_files[0]),
+                "platform": "instagram",
+            })
+    except Exception as e:
+        _ig_log(f"media info API failed: {type(e).__name__}: {str(e)[:120]} — 降级 yt-dlp")
+        # SSL EOF / 网络抖动瞬态：退避重试一次（风控收紧：仅 1 次）
+        if any(k in str(e).lower() for k in ("ssl", "timeout", "connection", "jsondecode")):
+            import time as _t
+            _t.sleep(2)
+            try:
+                api_files = _ig_media_info_download(url, dl_dir, code, progress_callback)
+                if api_files:
+                    total = sum(os.path.getsize(x) for x in api_files)
+                    _ig_log(f"done (media info API retry): {len(api_files)} file(s)")
+                    return _safe_json({
+                        "success": True,
+                        "files": api_files,
+                        "filename": f"ig_{code} ({len(api_files)}文件)" if len(api_files) > 1 else os.path.basename(api_files[0]),
+                        "path": api_files[0],
+                        "needs_remux": False,
+                        "size_mb": round(total / (1024 * 1024), 2),
+                        "title": os.path.basename(api_files[0]),
+                        "platform": "instagram",
+                    })
+            except Exception as e2:
+                _ig_log(f"media info API retry failed: {type(e2).__name__} — 降级 yt-dlp")
+
     try:
         from yt_dlp import YoutubeDL
 
@@ -3607,11 +3767,60 @@ def download_image(url):
             if wx:
                 return wx
 
-        # Instagram 帖子/Reels 链接：走 _ig_download（图片/carousel/视频统一处理）
+        # Instagram 帖子/Reels 链接：先 _ig_download（yt-dlp carousel 统一处理），
+        # 失败（纯图片帖 yt-dlp 无视频格式）→ og:image 兜底（HTML 内嵌无登录直链，
+        # 实测 PC 200 提取成功），再失败透传通用图片提取。
         if "instagram.com" in url:
             ig = _ig_download(url, dl_dir, None, _ytdlp_base_opts())
             if ig:
                 return ig
+            try:
+                # 移动 UA 才下发 og:image（桌面 UA 200 但 meta 缺失，实测三 UA 对照）
+                page = req.get(url, headers={"User-Agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36"}, timeout=30)
+                if page.status_code == 200:
+                    m_og = re.search(r'property="og:image" content="([^"]+)"', page.text)
+                    if m_og:
+                        img_url = m_og.group(1).replace("&amp;", "&")
+                        img_resp = req.get(img_url, headers={"User-Agent": _WX_UA}, timeout=60)
+                        if img_resp.status_code == 200 and img_resp.content[:2] == b"\xff\xd8":
+                            import hashlib as _hashlib
+                            fp = os.path.join(dl_dir, f"UD_ig_{_hashlib.md5(url.encode()).hexdigest()[:10]}.jpg")
+                            with open(fp, "wb") as fh:
+                                fh.write(img_resp.content)
+                            if os.path.getsize(fp) > 1024:
+                                _ig_log(f"og:image fallback ok: {os.path.getsize(fp)}B")
+                                return _safe_json({
+                                    "success": True,
+                                    "files": [fp],
+                                    "filename": os.path.basename(fp),
+                                    "path": fp,
+                                    "needs_remux": False,
+                                    "size_mb": round(os.path.getsize(fp) / (1024 * 1024), 2),
+                                    "title": os.path.basename(fp),
+                                    "platform": "instagram",
+                                })
+            except Exception as e:
+                _ig_log(f"og:image fallback failed: {type(e).__name__}")
+
+        # media info API 主路径（与 download_video 同款）：多图 carousel + 原图分辨率
+        try:
+            code = _ig_extract_id(url) or "ig"
+            api_files = _ig_media_info_download(url, dl_dir, code, None)
+            if api_files:
+                total = sum(os.path.getsize(x) for x in api_files)
+                _ig_log(f"done (media info API via image path): {len(api_files)} file(s)")
+                return _safe_json({
+                    "success": True,
+                    "files": api_files,
+                    "filename": f"ig_{code} ({len(api_files)}文件)" if len(api_files) > 1 else os.path.basename(api_files[0]),
+                    "path": api_files[0],
+                    "needs_remux": False,
+                    "size_mb": round(total / (1024 * 1024), 2),
+                    "title": os.path.basename(api_files[0]),
+                    "platform": "instagram",
+                })
+        except Exception as e:
+            _ig_log(f"media info API (image path) failed: {type(e).__name__}")
 
         url_hash = hashlib.md5(url.encode()).hexdigest()[:10]
         headers = {"User-Agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36"}
@@ -3696,6 +3905,13 @@ def detect_platform(url):
         "avbebe": ["avbebe.com"],
         "weixin": ["mp.weixin.qq.com", "weixin.qq.com"],
     }
+    # Instagram: 帖子/Reels 可能是纯图片（yt-dlp 只有图片无视频格式，_ig_download
+    # video 路径会 No video formats 失败）→ is_image=True 让前端走 download_image
+    # （HTML og:image 无登录直链可用，实测 PC 200 提取成功）。
+    if "instagram.com" in url_lower:
+        if "/p/" in url_lower or "/tv/" in url_lower:
+            return _safe_json({"platform": "instagram", "is_image": True})
+        return _safe_json({"platform": "instagram", "is_image": is_image_url(url)})
     for platform, domains in platforms.items():
         for domain in domains:
             if domain in url_lower:
