@@ -58,13 +58,18 @@ object PythonBridge {
         }
 
         fun run(timeoutS: Long, fn: () -> String): JSONObject {
+            var future: java.util.concurrent.Future<String>? = null
             return try {
                 rebuild()
-                val future = executor.submit<String> { fn() }
-                JSONObject(future.get(timeoutS, TimeUnit.SECONDS))
+                future = executor.submit<String> { fn() }
+                JSONObject(future!!.get(timeoutS, TimeUnit.SECONDS))
             } catch (e: TimeoutException) {
+                future?.cancel(true)
                 poisoned = true
                 JSONObject("{\"success\": false, \"timeout\": true, \"error\": \"识别超时（" + timeoutS + "s），请检查网络后重试\"}")
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()  // 恢复中断标志
+                JSONObject("{\"success\": false, \"error\": \"识别已中断\"}")
             } catch (e: RejectedExecutionException) {
                 // 竞态窗口（标毒与 rebuild 之间池已关闭）→ 重建后重试一次
                 synchronized(this) {
@@ -73,11 +78,15 @@ object PythonBridge {
                     poisoned = false
                 }
                 try {
-                    val future = executor.submit<String> { fn() }
-                    JSONObject(future.get(timeoutS, TimeUnit.SECONDS))
+                    future = executor.submit<String> { fn() }
+                    JSONObject(future!!.get(timeoutS, TimeUnit.SECONDS))
                 } catch (te: TimeoutException) {
+                    future?.cancel(true)
                     poisoned = true
                     JSONObject("{\"success\": false, \"timeout\": true, \"error\": \"识别超时（" + timeoutS + "s），请检查网络后重试\"}")
+                } catch (ie: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    JSONObject("{\"success\": false, \"error\": \"识别已中断\"}")
                 } catch (ex: Exception) {
                     JSONObject("{\"success\": false, \"error\": \"识别失败：" + jsonEscape(ex.message?.take(120) ?: "未知") + "\"}")
                 }
@@ -86,13 +95,63 @@ object PythonBridge {
                 JSONObject("{\"success\": false, \"error\": \"识别失败：" + jsonEscape(e.message?.take(120) ?: "未知") + "\"}")
             }
         }
+
+        /**
+         * 心跳式看门狗执行（下载专用）：fn 接收 onHeartbeat 回调，每次进度/活动
+         * 调用刷新 lastBeat；看门狗线程每 [pollS] 检查——超过 [stallS] 无进度视为
+         * 挂死（yt-dlp 卡死/网络黑洞），超过 [hardS] 硬顶兜底。避免固定硬顶误杀
+         * 合法长下载（HLS 分段/多图逐张，只要在推进就不杀）。
+         * 超时返回 error JSON（带 timeout/stall 字段），future.cancel(true) 中断。
+         */
+        fun runWatchdog(stallS: Long, hardS: Long, pollS: Long, fn: (onHeartbeat: () -> Unit) -> String): JSONObject {
+            var future: java.util.concurrent.Future<String>? = null
+            try {
+                rebuild()
+                val lastBeat = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
+                future = executor.submit<String> { fn { lastBeat.set(System.currentTimeMillis()) } }
+                val deadline = System.currentTimeMillis() + hardS * 1000
+                while (true) {
+                    try {
+                        return JSONObject(future!!.get(pollS, TimeUnit.SECONDS))
+                    } catch (te: TimeoutException) {
+                        val now = System.currentTimeMillis()
+                        if (now - lastBeat.get() > stallS * 1000) {
+                            future?.cancel(true)
+                            poisoned = true
+                            return JSONObject("{\"success\": false, \"timeout\": true, \"stall\": true, \"error\": \"下载停滞超过${stallS}s 无进度，已中止（网络卡死或源不可达），请重试\"}")
+                        }
+                        if (now > deadline) {
+                            future?.cancel(true)
+                            poisoned = true
+                            return JSONObject("{\"success\": false, \"timeout\": true, \"error\": \"下载超时（硬顶${hardS}s），已中止\"}")
+                        }
+                        // 仍在推进（有心跳且未到硬顶）→ 继续等
+                    } catch (ie: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        return JSONObject("{\"success\": false, \"error\": \"下载已中断\"}")
+                    }
+                }
+            } catch (e: RejectedExecutionException) {
+                synchronized(this) {
+                    executor.shutdownNow()
+                    executor = newPool()
+                    poisoned = false
+                }
+                // 重建后重试一次（无心跳包装，纯硬顶）
+                return run(hardS) { fn { } }
+            } catch (e: Exception) {
+                return JSONObject("{\"success\": false, \"error\": \"下载失败：" + jsonEscape(e.message?.take(120) ?: "未知") + "\"}")
+            }
+        }
     }
 
     // analyze/extract 共用识别池；detect 纯本地字符串匹配（无网络）独立池；
-    // download 用独立池 + 下载级超时（多图/ugoira 合法串行可达数分钟，25s 会误杀）
+    // download 用独立池 + 心跳式看门狗（120s 无进度判停滞 + 1800s 硬顶）
     private val analyzeGuard = Guard("py-analyze")
     private val detectGuard = Guard("py-detect")
     private val downloadGuard = Guard("py-download")
+    // downloadVideo 心跳钩子（runWatchdog 传入，进度回调线程经此刷新 lastBeat）
+    private val heartbeatRef = java.util.concurrent.atomic.AtomicReference<(() -> Unit)?>(null)
     private const val ANALYZE_TIMEOUT_S = 25L
     private const val DOWNLOAD_TIMEOUT_S = 300L
 
@@ -121,21 +180,45 @@ object PythonBridge {
     }
 
     /**
-     * 下载视频（带进度回调，回调在 Python 后台线程触发）
+     * 下载视频（带进度回调 + 心跳式看门狗——P1：裸 callAttr 挂死则 coroutine
+     * 不 resume，isDownloading 永为 true，识别+下载全死只能杀进程。
+     * 1800s 硬顶 + 120s 无进度看门狗：yt-dlp 卡死/网络黑洞 120s 即中止并恢复
+     * 入口，合法长下载（HLS 分段推进中）不被误杀）。
      */
     fun downloadVideo(url: String, onProgress: ((Int, String) -> Unit)? = null): JSONObject {
         init(MyApp.instance)
         val module = getModule()
-        val result: com.chaquo.python.PyObject = if (onProgress != null) {
-            val cbObj = object : DownloadProgressCallback {
-                override fun onProgress(pct: Int, speed: String) { onProgress(pct, speed) }
+        // 心跳：进度回调线程每次触发即刷新 runWatchdog 内的 lastBeat（判定「仍在推进」）；
+        // callAttr 挂死/无进度时 lastBeat 停更 → 120s 判停滞中止
+        val wrappedProgress: ((Int, String) -> Unit)? = onProgress?.let { cb ->
+            { pct, speed ->
+                heartbeatRef.get()?.invoke()
+                cb(pct, speed)
             }
-            // Kotlin 对象传给 Python；Python 侧 cb(pct, speed) 直接调用（后台线程）
-            module.callAttr("download_video", url, com.chaquo.python.PyObject.fromJava(cbObj))
-        } else {
-            module.callAttr("download_video", url, null)
         }
-        return JSONObject(result.toString())
+        val cbObj = wrappedProgress?.let {
+            object : DownloadProgressCallback {
+                override fun onProgress(pct: Int, speed: String) { it(pct, speed) }
+            }
+        }
+        // P1: 看门狗执行——callAttr 在 downloadGuard 线程跑，进度回调刷新心跳；
+        // 120s 无进度判停滞、1800s 硬顶，均 future.cancel(true) 恢复入口
+        heartbeatRef.set(null)
+        val result = downloadGuard.runWatchdog(
+            stallS = 120, hardS = 1800, pollS = 10,
+        ) { onHeartbeat ->
+            heartbeatRef.set(onHeartbeat)  // 进度回调经此刷新 lastBeat
+            onHeartbeat()
+            val res = if (cbObj != null) {
+                module.callAttr("download_video", url, com.chaquo.python.PyObject.fromJava(cbObj))
+            } else {
+                module.callAttr("download_video", url, null)
+            }
+            onHeartbeat()
+            res.toString()
+        }
+        heartbeatRef.set(null)
+        return result
     }
 
     /**

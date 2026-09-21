@@ -40,6 +40,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var adapter: DownloadAdapter
     private val historyItems = mutableListOf<HistoryItem>()
     private var isDownloading = false
+    private var isAnalyzing = false  // P3: analyzeUrl 去重（连点不把 N 个任务串进单线程池各 25s）
     private val logLines = mutableListOf<String>()
     private var lastFilePath: String? = null
     private var lastDownloadUrl: String? = null
@@ -248,7 +249,17 @@ class MainActivity : AppCompatActivity() {
     // ========== 核心功能 ==========
 
     private fun analyzeUrl(url: String) {
-        if (isDownloading) return
+        // P3: isDownloading 拦截时给用户可见反馈（此前静默 return 连 Toast 都没有）；
+        // isAnalyzing 去重——连点不把 N 个任务串进单线程池各 25s
+        if (isDownloading) {
+            Toast.makeText(this, "正在下载中，请等待完成后再识别", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (isAnalyzing) {
+            Toast.makeText(this, "正在解析中，请稍候", Toast.LENGTH_SHORT).show()
+            return
+        }
+        isAnalyzing = true
         binding.progressBar.visibility = View.VISIBLE
         binding.layoutProgress.visibility = View.VISIBLE
         binding.tvProgress.text = "解析中..."
@@ -359,7 +370,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startDownload(url: String) {
-        if (isDownloading) return
+        if (isDownloading) {
+            Toast.makeText(this, "正在下载中，请等待完成", Toast.LENGTH_SHORT).show()
+            return
+        }
         isDownloading = true
         binding.progressBar.visibility = View.VISIBLE
         binding.layoutProgress.visibility = View.VISIBLE
@@ -542,6 +556,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun hideProgress() {
+        isAnalyzing = false  // P3: 解析结束/异常一律复位
         binding.progressBar.visibility = View.GONE
         binding.layoutProgress.visibility = View.GONE
     }
