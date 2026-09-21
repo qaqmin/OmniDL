@@ -4146,7 +4146,7 @@ def _xhs_image_urls(detail):
     return images
 
 
-def download_image(url):
+def download_image(url, progress_callback=None):
     try:
         import requests as req, hashlib
 
@@ -4264,6 +4264,12 @@ def download_image(url):
         if size < 1024:
             os.remove(filepath)
             return _safe_json({"success": False, "error": "文件太小"})
+
+        if progress_callback is not None:
+            try:
+                progress_callback(100, "saved " + filename)
+            except Exception:
+                pass
 
         return _safe_json({
             "success": True, "filename": filename, "path": filepath,

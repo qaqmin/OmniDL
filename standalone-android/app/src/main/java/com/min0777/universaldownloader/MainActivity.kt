@@ -391,7 +391,12 @@ class MainActivity : AppCompatActivity() {
 
                 val result = withContext(Dispatchers.IO) {
                     if (detect.optBoolean("is_image", false))
-                        PythonBridge.downloadImage(url)
+                        // P2-1: 每张图回调刷新进度 UI（"saved <文件名>" 显示已落盘文件）
+                        PythonBridge.downloadImage(url) { pct, speed ->
+                            runOnUiThread {
+                                binding.tvProgress.text = if (speed.startsWith("saved ")) "已保存: $speed" else "$pct%"
+                            }
+                        }
                     else
                         PythonBridge.downloadVideo(url) { pct, speed ->
                             runOnUiThread {
