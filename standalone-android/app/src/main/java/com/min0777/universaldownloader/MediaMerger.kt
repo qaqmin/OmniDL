@@ -53,6 +53,55 @@ object MediaMerger {
     private fun escape(p: String) = p.replace("\\", "\\\\").replace("\"", "\\\"")
 
     /**
+     * Pixiv ugoira（动图）合成：concat 清单（含 per-frame duration）→ MP4。
+     * 主路径: FFmpegKit concat demuxer（保真每帧延迟，末帧已由 Python 清单重复）
+     * 降级:   固定帧率 pattern 输入（丢弃精确延迟，%06d.jpg 序列）
+     * @return 成功返回输出文件路径, 失败 null（调用方保底保留帧图）
+     */
+    fun assembleUgoira(listPath: String, outPath: String,
+                       onProgress: ((Int, String) -> Unit)? = null): String? {
+        onProgress?.invoke(5, "合成动图...")
+        val dir = File(listPath).parentFile
+        // 1) 主路径：concat demuxer（保真 per-frame duration）
+        val (ok, sessionLog) = runCatching {
+            val session = FFmpegKit.execute(
+                "-y -f concat -safe 0 -i \\\"${escape(listPath)}\\\" " +
+                "-c:v libx264 -pix_fmt yuv420p -movflags +faststart -r 30 \\\"${escape(outPath)}\\\""
+            )
+            val all = session.allLogsAsString ?: ""
+            val tail = if (all.length > 3000) all.substring(all.length - 3000) else all
+            Pair(ReturnCode.isSuccess(session.returnCode), "RC=${session.returnCode} TAIL=$tail")
+        }.getOrElse { e ->
+            Pair(false, "EXC: ${e.message}")
+        }
+        android.util.Log.d("OmniDL-Merge", "ugoira concat rc=$ok log=$sessionLog")
+        if (ok && File(outPath).length() > 0) {
+            onProgress?.invoke(100, "完成")
+            return outPath
+        }
+        // 2) 降级：固定帧率（丢弃精确延迟，帧序列 %06d 命名）
+        if (dir != null) {
+            onProgress?.invoke(50, "尝试固定帧率合成...")
+            val (ok2, log2) = runCatching {
+                val session = FFmpegKit.execute(
+                    "-y -framerate 10 -i \\\"${escape(File(dir, "%06d.jpg").absolutePath)}\\\" " +
+                    "-c:v libx264 -pix_fmt yuv420p -movflags +faststart \\\"${escape(outPath)}\\\""
+                )
+                Pair(ReturnCode.isSuccess(session.returnCode), "RC=${session.returnCode}")
+            }.getOrElse { e ->
+                Pair(false, "EXC: ${e.message}")
+            }
+            android.util.Log.d("OmniDL-Merge", "ugoira fallback rc=$ok2 log=$log2")
+            if (ok2 && File(outPath).length() > 0) {
+                onProgress?.invoke(100, "完成")
+                return outPath
+            }
+        }
+        try { File(outPath).delete() } catch (_: Exception) {}
+        return null
+    }
+
+    /**
      * 单文件 TS → MP4 无损封装（HLS 管线产物：91porna/missav 单 ts 文件）。
      * remux 同款双轨：FFmpegKit -c copy → 失败 null（TS 无 MediaMuxer 直封路径）。
      * @return 成功返回输出文件路径, 失败 null

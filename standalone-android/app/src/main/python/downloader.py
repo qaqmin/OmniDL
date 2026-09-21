@@ -1563,6 +1563,18 @@ def normalize_url(url):
             return f"https://www.instagram.com/{kind}/{m.group(2)}/"
         return url   # 主页/探索/stories 等透传
 
+    # Pixiv: 去语言前缀 / 旧格式归一 / 去追踪参数（设计 §4.4）
+    if "pixiv.net" in netloc:
+        # /en/artworks/{id}、/{lang}/artworks/{id} → 去语言前缀
+        m = re.search(r'pixiv\.net/(?:[a-z]{2}/)?artworks/(\d+)', url)
+        if m:
+            return f"https://www.pixiv.net/artworks/{m.group(1)}"
+        # 旧格式 member_illust.php?mode=medium&illust_id={id} → artworks
+        iid = qs.get("illust_id", [None])[0]
+        if iid and iid.isdigit():
+            return f"https://www.pixiv.net/artworks/{iid}"
+        return url   # 主页/搜索/tag 等透传
+
     return url
 
 
@@ -2707,6 +2719,266 @@ def _ig_download(url, dl_dir, progress_callback=None, base_opts=None):
         return None
 
 
+# ========== Pixiv 专属管线 ==========
+# 接口选型（docs/design_pixiv.md §1）：Web API（www.pixiv.net/ajax/...），
+# PHPSESSID cookie 与现有「WebView 登录 → cookie → Python 注入」架构零阻抗；
+# AppAPI 的 OAuth token 管理是项目不存在的新范式，收益不抵成本（备案备选）。
+# 第一大坑：i.pximg.net 强校验 Referer: https://www.pixiv.net/，缺失即 403，
+# 全链路（API 请求 / 图片下载 / ugoira zip）必须带 Referer（设计 §4.1）。
+# 风控收紧（对齐 Instagram 已落地策略）：多图逐张 sleep(0.5)，单次失败即
+# return None，不做外层轮询重试。
+
+def _px_log(msg):
+    try:
+        print(f"[pixiv] {msg}", flush=True)
+    except Exception:
+        pass
+
+
+def _px_extract_id(url):
+    """pixiv.net/artworks/{id}、/{lang}/artworks/{id}、member_illust.php?illust_id={id}
+    → illust id；否则 None"""
+    m = re.search(r'pixiv\.net/(?:[a-z]{2}/)?artworks/(\d+)', url)
+    if m:
+        return m.group(1)
+    m = re.search(r'illust_id=(\d+)', url)
+    return m.group(1) if m else None
+
+
+def _px_cookie_header():
+    """Pixiv 登录 cookie（WebView 登录入口捕获，PHPSESSID 等）。
+    双域尝试：cookie 可能记在 .pixiv.net 或 www.pixiv.net。"""
+    ck = _get_cookies("pixiv.net")
+    if not ck:
+        ck = _get_cookies("www.pixiv.net")
+    return ck or ""
+
+
+def _px_api(path):
+    """统一 ajax API getter：UA + Cookie + Referer + X-Requested-With。
+    解析 {"error":false,"body":...}；error==true 记日志返回 None。"""
+    import requests as _req
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Referer": "https://www.pixiv.net/",
+        "X-Requested-With": "XMLHttpRequest",
+    }
+    ck = _px_cookie_header()
+    if ck:
+        headers["Cookie"] = ck
+    r = _req.get(f"https://www.pixiv.net{path}", headers=headers, timeout=30)
+    if r.status_code != 200:
+        _px_log(f"api {path} -> {r.status_code}")
+        return None
+    data = r.json()
+    if data.get("error"):
+        _px_log(f"api error: {data.get('message', '')[:120]}")
+        return None
+    return data.get("body")
+
+
+def _px_fetch_bytes(url, referer="https://www.pixiv.net/"):
+    """带 Referer 的二进制下载 + 魔数校验（JPEG/PNG/WEBP/MP4），防 HTML 假产物。
+    i.pximg.net 缺 Referer 即 403（设计 §4.1）。"""
+    import requests as _req
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Referer": referer,
+    }
+    r = _req.get(url, headers=headers, timeout=60)
+    if r.status_code != 200:
+        _px_log(f"fetch {url[:80]} -> {r.status_code}")
+        return None
+    data = r.content
+    ok = (data[:2] == b"\xff\xd8" or data[:8] == b"\x89PNG\r\n\x1a\n"
+          or data[:4] == b"RIFF" or data[4:8] == b"ftyp")
+    if not ok or len(data) < 1024:
+        _px_log(f"bad magic/size: {data[:8]}")
+        return None
+    return data
+
+
+def _px_ugoira(illust_id, dl_dir, progress_callback=None):
+    """ugoira（动图）链：ugoira_meta → zip 下载（带 Referer）→ 解压 → concat 清单。
+
+    ugoira = zip（多帧 jpg/png）+ 每帧独立延迟（ms）。Chaquopy 无 ffmpeg，
+    合成交 Kotlin FFmpegKit（MediaMerger.assembleUgoira），Python 出：
+    - 解压帧文件（dl_dir/UD_px_{id}_ugoira/）
+    - concat demuxer 清单（每帧 file + duration=delay/1000；末尾重复最后一帧，
+      否则 concat demuxer 丢弃末帧时长）
+    返回 §3.3 ugoira 契约；失败 return None。
+    """
+    import zipfile as _zip
+    import time as _time
+
+    body = _px_api(f"/ajax/illust/{illust_id}/ugoira_meta")
+    if not body:
+        _px_log("ugoira_meta failed")
+        return None
+    src = body.get("originalSrc") or (body.get("src") or "")
+    frames = body.get("frames") or []
+    if not src or not frames:
+        _px_log("ugoira meta incomplete")
+        return None
+
+    # zip 下载（i.pximg.net/img-zip-ugoira/ 同样需要 Referer）
+    data = _px_fetch_bytes(src)
+    if not data:
+        _px_log("ugoira zip download failed")
+        return None
+    zip_path = os.path.join(dl_dir, f"UD_px_{illust_id}_ugoira.zip")
+    with open(zip_path, "wb") as fh:
+        fh.write(data)
+
+    # 解压到独立目录
+    out_dir = os.path.join(dl_dir, f"UD_px_{illust_id}_ugoira")
+    os.makedirs(out_dir, exist_ok=True)
+    frame_files = []
+    with _zip.ZipFile(zip_path) as zf:
+        for name in sorted(zf.namelist()):
+            if name.endswith("/"):
+                continue
+            zf.extract(name, out_dir)
+            frame_files.append(os.path.join(out_dir, name))
+    os.remove(zip_path)
+    if not frame_files:
+        _px_log("ugoira zip empty")
+        return None
+
+    # concat demuxer 清单（每帧 file + duration=delay/1000；末尾重复最后一帧）
+    list_path = os.path.join(dl_dir, f"UD_px_{illust_id}_ugoira_list.txt")
+    with open(list_path, "w", encoding="utf-8") as fh:
+        for i, fr in enumerate(frames):
+            fname = fr.get("file")
+            delay = (fr.get("delay") or 100) / 1000.0
+            fp = os.path.join(out_dir, fname)
+            if not os.path.exists(fp):
+                continue
+            fh.write(f"file '{fp}'\n")
+            fh.write(f"duration {delay:.3f}\n")
+        # 末尾重复最后一帧（concat demuxer 要求）
+        last = frame_files[-1]
+        fh.write(f"file '{last}'\n")
+
+    _px_log(f"ugoira: {len(frame_files)} frames, list ready")
+    return _safe_json({
+        "success": True,
+        "files": frame_files,                # 解压出的帧文件（合成失败时保底可见）
+        "filename": f"px_{illust_id}_ugoira",
+        "path": frame_files[0],
+        "needs_ugoira": True,                # Kotlin 新分支开关
+        "ugoira_list": list_path,
+        "ugoira_frames": len(frame_files),
+        "platform": "pixiv",
+    })
+
+
+def _px_download(url, dl_dir, progress_callback=None, base_opts=None):
+    """Pixiv 主入口：cookie → /ajax/illust/{id} 详情 → 分流（ugoira/单图/多图）。
+
+    链路（设计 §3.1）：详情 API → illustType==2 走 _px_ugoira；pageCount==1 走
+    urls.original 单张；pageCount>1 走 /pages 逐张（UD_px_{id}_p{n}.{ext}，
+    魔数校验，逐张进度，sleep(0.5)）。无 cookie 公开作品兜底可下，R-18/需登录
+    作品失败给友好提示。失败 return None 交上层。
+    """
+    import time as _time
+
+    _px_log(f"enter: url={url[:80]}")
+    illust_id = _px_extract_id(url)
+    if not illust_id:
+        _px_log("illust id not found")
+        return None
+
+    try:
+        body = _px_api(f"/ajax/illust/{illust_id}")
+        if not body:
+            _px_log("illust detail failed (可能需要登录/R-18)")
+            return None
+
+        illust_type = body.get("illustType")
+        page_count = body.get("pageCount", 1)
+        title = (body.get("title") or f"px_{illust_id}")[:80]
+        user_name = (body.get("userName") or body.get("userId") or "")[:40]
+        _px_log(f"illust {illust_id}: type={illust_type} pages={page_count} title={title}")
+
+        # ugoira（动图 illustType=2）
+        if str(illust_type) == "2":
+            return _px_ugoira(illust_id, dl_dir, progress_callback)
+
+        # 单图 / 多图：urls.original 或 /pages 逐张
+        img_urls = []
+        if page_count == 1:
+            original = (body.get("urls") or {}).get("original")
+            if original:
+                img_urls = [original]
+        if not img_urls:
+            pages = _px_api(f"/ajax/illust/{illust_id}/pages")
+            if not pages:
+                _px_log("pages api failed")
+                return None
+            img_urls = [p.get("urls", {}).get("original") or p.get("urls", {}).get("regular")
+                        for p in pages]
+            img_urls = [u for u in img_urls if u]
+        if not img_urls:
+            _px_log("no image urls")
+            return None
+
+        files = []
+        total = 0
+        for i, u in enumerate(img_urls):
+            data = _px_fetch_bytes(u)
+            if not data:
+                _px_log(f"page {i} download failed")
+                continue
+            ext = "jpg"
+            if data[:8] == b"\x89PNG\r\n\x1a\n":
+                ext = "png"
+            elif data[:4] == b"RIFF":
+                ext = "webp"
+            suffix = f"_p{i}" if len(img_urls) > 1 else ""
+            fp = os.path.join(dl_dir, f"UD_px_{illust_id}{suffix}.{ext}")
+            with open(fp, "wb") as fh:
+                fh.write(data)
+            files.append(fp)
+            total += len(data)
+            _px_log(f"page {i}: {len(data)}B")
+            if progress_callback is not None:
+                try:
+                    progress_callback(int(100 * (i + 1) / len(img_urls)), f"{i+1}/{len(img_urls)}")
+                except Exception:
+                    pass
+            if i < len(img_urls) - 1:
+                _time.sleep(0.5)  # 风控收紧：逐张 0.5s 间隔
+        if not files:
+            _px_log("no output file")
+            return None
+
+        _px_log(f"done: {len(files)} file(s)")
+        return _safe_json({
+            "success": True,
+            "files": files,
+            "filename": f"px_{illust_id} ({len(files)}图)" if len(files) > 1 else os.path.basename(files[0]),
+            "path": files[0],
+            "needs_remux": False,
+            "size_mb": round(total / (1024 * 1024), 2),
+            "platform": "pixiv",
+            "title": title,
+        })
+    except Exception as e:
+        msg = str(e)
+        low = msg.lower()
+        # 失败分类（设计 §4.6）：需登录/R-18 / 作品不存在 / 网络
+        if any(k in low for k in ("login", "r-18", "r18", "auth")):
+            _px_log("failed: 需登录或 R-18 作品 — 请先登录 Pixiv")
+        elif "404" in low or "not found" in low:
+            _px_log("failed: 作品不存在或已删除")
+        elif any(k in low for k in ("ssl", "timeout", "connection")):
+            _px_log("failed: network error")
+        else:
+            _px_log(f"failed: {type(e).__name__}: {msg[:160]}")
+        return None
+
+
 def _tiktok_download(url, dl_dir, progress_callback=None, base_opts=None):
     """
     TikTok 专管线（纯 Python 自研，PC + 模拟器双验证）：
@@ -2914,6 +3186,18 @@ def analyze_url(url):
                     "formats_count": 1, "ext": "mp4",
                 })
             # 非帖子形态（主页/探索/话题）fall through yt-dlp
+
+        # Pixiv 特殊处理：识别阶段不调 pixiv API（无 cookie 必失败 → btnDownload
+        # 永不 enable → 下载阶段专管线死锁不可达）。识别只确认 /artworks/{id}
+        # 形态即放行，真实解析留给 _px_download。与 YouTube/Instagram 同款范式。
+        if "pixiv.net" in domain:
+            iid = _px_extract_id(url)
+            if iid:
+                return _safe_json({
+                    "success": True, "title": f"px_{iid}"[:200], "duration": 0,
+                    "uploader": "", "thumbnail": "", "formats_count": 1, "ext": "mp4",
+                })
+            # 非作品形态（主页/搜索/tag）fall through yt-dlp
 
         # 抖音/西瓜特殊处理：识别阶段不跑 yt-dlp（DouyinIE/IxiguaIE 强依赖 fresh
         # cookies，识别必失败 → btnDownload 永不 enable → 下载阶段直链管线死锁不可达）。
@@ -3158,6 +3442,22 @@ def download_video(url, progress_callback=None):
             if ig:
                 return ig
             # 降级：通用 yt-dlp（h264 优先，兼容 MediaMuxer）
+            if has_ff:
+                opts["format"] = "best[ext=mp4]/best"
+            else:
+                return _two_pass_streams(
+                    url, dl_dir,
+                    "bestvideo[vcodec^=avc1][ext=mp4]/bestvideo[vcodec^=avc1]/bestvideo[ext=mp4]/bestvideo",
+                    "bestaudio[ext=m4a]/bestaudio",
+                    opts, progress_callback)
+
+        elif "pixiv.net" in domain or "pximg.net" in domain:
+            # Pixiv 专管线（Web API + PHPSESSID cookie）：ugoira/单图/多图统一处理。
+            # i.pximg.net 强校验 Referer（管线内已带）；失败降级通用 yt-dlp。
+            px = _px_download(url, dl_dir, progress_callback)
+            if px:
+                return px
+            # 降级：通用 yt-dlp（公开作品兜底）
             if has_ff:
                 opts["format"] = "best[ext=mp4]/best"
             else:
@@ -3767,6 +4067,13 @@ def download_image(url):
             if wx:
                 return wx
 
+        # Pixiv 作品链接 + pximg.net 直链：走 _px_download（Web API，ugoira/单图/多图
+        # 统一处理；pximg.net 直链由其内部带 Referer 下载，防 403 防盗链）。
+        if "pixiv.net" in url or "pximg.net" in url:
+            px = _px_download(url, dl_dir, None)
+            if px:
+                return px
+
         # Instagram 帖子/Reels 链接：先 _ig_download（yt-dlp carousel 统一处理），
         # 失败（纯图片帖 yt-dlp 无视频格式）→ og:image 兜底（HTML 内嵌无登录直链，
         # 实测 PC 200 提取成功），再失败透传通用图片提取。
@@ -3894,6 +4201,7 @@ def detect_platform(url):
         "weibo": ["weibo.com", "weibo.cn"],
         "twitter": ["twitter.com", "x.com"],
         "instagram": ["instagram.com"],
+        "pixiv": ["pixiv.net", "pximg.net", "pixiv.me"],
         "facebook": ["facebook.com", "fb.com", "fb.watch"],
         "reddit": ["reddit.com", "redd.it"],
         "zhihu": ["zhihu.com"],
@@ -3912,6 +4220,12 @@ def detect_platform(url):
         if "/p/" in url_lower or "/tv/" in url_lower:
             return _safe_json({"platform": "instagram", "is_image": True})
         return _safe_json({"platform": "instagram", "is_image": is_image_url(url)})
+    # Pixiv: 作品 URL 非图片直链但内容多为图片 → is_image=True 让前端走
+    # download_image，再由其分流进 _px_download（与 Instagram 同款处理）
+    if "pixiv.net" in url_lower or "pximg.net" in url_lower:
+        if _px_extract_id(url):
+            return _safe_json({"platform": "pixiv", "is_image": True})
+        return _safe_json({"platform": "pixiv", "is_image": is_image_url(url)})
     for platform, domains in platforms.items():
         for domain in domains:
             if domain in url_lower:

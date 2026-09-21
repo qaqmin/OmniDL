@@ -224,6 +224,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnLoginYuanbao.setOnClickListener { openLogin("yuanbao") }
         binding.btnLoginYoutube.setOnClickListener { openLogin("youtube") }
         binding.btnLoginInstagram.setOnClickListener { openLogin("instagram") }
+        binding.btnLoginPixiv.setOnClickListener { openLogin("pixiv") }
     }
 
     private fun openLogin(platform: String) {
@@ -389,8 +390,27 @@ class MainActivity : AppCompatActivity() {
                     }
 
                     val savedPath = withContext(Dispatchers.IO) {
-                        // B站双轨: needs_remux → FFmpegKit 无损拼装（fMP4通吃）, MediaMuxer 兜底
-                        if (result.optBoolean("needs_remux", false) && tempFiles.size >= 2) {
+                        // Pixiv ugoira: needs_ugoira → FFmpegKit concat 合成 MP4（失败保底保留帧图）
+                        if (result.optBoolean("needs_ugoira", false) &&
+                            result.optString("ugoira_list", "").isNotEmpty() && tempFiles.isNotEmpty()) {
+                            val baseName = filename.ifEmpty { "UD_ugoira" }
+                            val outPath = File(File(tempFiles[0]).parent, "${baseName}.mp4").absolutePath
+                            val merged = MediaMerger.assembleUgoira(result.optString("ugoira_list"), outPath) { pct, msg ->
+                                runOnUiThread {
+                                    binding.progressBar.progress = pct
+                                    binding.tvProgress.text = "$pct%"
+                                    binding.tvSpeed.text = msg
+                                }
+                            }
+                            if (merged != null) {
+                                addLog("✓ 动图合成完成: ${File(merged).name} (${File(merged).length()/1024/1024}MB)")
+                                // 合并产物是 app 私有 cache 文件 → 必须再走 MediaStore 落盘到 Download/
+                                saveToMediaStore(merged, baseName)
+                            } else {
+                                addLog("⚠ 动图合成失败, 已保留 ${tempFiles.size} 张帧图")
+                                null
+                            }
+                        } else if (result.optBoolean("needs_remux", false) && tempFiles.size >= 2) {
                             val baseName = filename.substringBeforeLast(" (").ifEmpty { "UD_bili" }
                             // 输出名必须与输入不同名(ffmpeg不能原地编辑): 加 _merged 后缀
                             val outPath = File(File(tempFiles[0]).parent, "${baseName}_merged.mp4").absolutePath

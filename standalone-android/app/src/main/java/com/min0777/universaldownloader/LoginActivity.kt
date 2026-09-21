@@ -206,6 +206,9 @@ class LoginActivity : AppCompatActivity() {
         // .instagram.com / www.instagram.com 域（下载时 _ig_cookie_header 取）。
         // getMainUrl 导航确保记录。
         "instagram" -> "https://www.instagram.com/accounts/login/"
+        // Pixiv：独立登录页（PHPSESSID cookie）。含 reCAPTCHA（跨域 iframe，
+        // setAcceptThirdPartyCookies 已开）；桌面 UA 渲染更完整。
+        "pixiv" -> "https://accounts.pixiv.net/login.php"
         else -> "https://www.bilibili.com"
     }
 
@@ -219,6 +222,8 @@ class LoginActivity : AppCompatActivity() {
         "youtube" -> "https://www.youtube.com/"
         // Instagram cookie 域（sessionid/ds_user_id 等），主域导航确保记录
         "instagram" -> "https://www.instagram.com/"
+        // Pixiv cookie 存 .pixiv.net 域（PHPSESSID），主域导航确保记录
+        "pixiv" -> "https://www.pixiv.net/"
         else -> "https://www.bilibili.com/"
     }
 
@@ -226,7 +231,8 @@ class LoginActivity : AppCompatActivity() {
         // 小红书/抖音/元宝用桌面UA：移动UA会被跳转App推广页/下载引导页
         // YouTube 也用桌面UA：移动UA会被引导「打开应用」
         // Instagram 也用桌面UA：移动UA会被跳转 App 推广页/引导下载
-        "xiaohongshu", "douyin", "yuanbao", "youtube", "instagram" -> "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
+        // Pixiv 也用桌面UA：登录页 reCAPTCHA 桌面渲染更完整
+        "xiaohongshu", "douyin", "yuanbao", "youtube", "instagram", "pixiv" -> "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
         else -> "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Mobile Safari/537.36"
     }
 
@@ -239,6 +245,7 @@ class LoginActivity : AppCompatActivity() {
         "yuanbao" -> "登录 腾讯元宝（微信视频号下载需要）"
         "youtube" -> "登录 YouTube（可选，会员登录后可下载会员级画质）"
         "instagram" -> "登录 Instagram（可选，登录后可下载需登录的帖子）"
+        "pixiv" -> "登录 Pixiv（可选，登录后可下载 R-18 / 需登录作品）"
         else -> "平台登录"
     }
 
