@@ -48,10 +48,14 @@ def _fix_proxy():
     except Exception:
         pass  # PC/真机环境无此网关或代理不可用，直连
 # 守护线程执行模块级代理探测（Tester 第4轮：模拟器网络异常时探测阻塞可拖死
-# Chaquopy 模块导入 → 识别按钮无响应；daemon 线程跑探测不阻塞导入主链路）
+# Chaquopy 模块导入 → 识别按钮无响应；daemon 线程跑探测不阻塞导入主链路）。
+# P2④: daemon 竞态——首次识别可能早于探测完成而未走代理。探测线程 join(3)：
+# 首次 import downloader 的调用（Kotlin 守护线程内）有界等待 3s，探测完成后再执行；
+# 探测本身 timeout=2+8 有界，3s join 只等 TCP 探测段，不会拖死识别链路。
 import threading as _threading
 _t = _threading.Thread(target=_fix_proxy, daemon=True)
 _t.start()
+_t.join(3.0)  # 有界等待探测（P2④：首次识别前代理已就绪/已定性不可用）
 
 # ========== Cookies (通过 Kotlin 桥接，主线程安全) ==========
 
@@ -3137,12 +3141,15 @@ def _tiktok_download(url, dl_dir, progress_callback=None, base_opts=None):
 
 
 def _ytdlp_base_opts():
-    """yt-dlp 基础配置，包含 cookies"""
+    """yt-dlp 基础配置，包含 cookies。
+    socket_timeout=8：识别链路 Kotlin 侧 25s 守护，网络抖动一次若耗 20s（默认）即
+    误判超时（合法分析被抛弃且任务仍在后台跑）；8s 内失败即快速报错重试。"""
     opts = {
         "quiet": True,
         "no_warnings": True,
         "ignoreerrors": False,
         "nocheckcertificate": False,
+        "socket_timeout": 8,
         "user_agent": "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Mobile Safari/537.36",
     }
     return opts

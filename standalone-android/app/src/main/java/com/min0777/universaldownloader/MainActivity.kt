@@ -263,6 +263,11 @@ class MainActivity : AppCompatActivity() {
                     // 先检测平台
                     val detect = PythonBridge.detectPlatform(url)
                     addLog("平台检测: platform=${detect.optString("platform")}, is_image=${detect.optBoolean("is_image")}")
+                    // P2⑤: detect 超时/失败（error JSON）时不再空跑第二段 25s 守护——
+                    // 串行两段最坏 50s 才出反馈；detect 失败直接透传其 error（含超时文案）
+                    if (!detect.optBoolean("success", true) && !detect.has("platform")) {
+                        return@withContext detect
+                    }
                     // 再分析 URL
                     PythonBridge.analyzeUrl(url)
                 }
