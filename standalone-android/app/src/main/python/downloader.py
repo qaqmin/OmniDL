@@ -2864,6 +2864,7 @@ def _px_ugoira(illust_id, dl_dir, progress_callback=None):
         last = frame_files[-1]
         fh.write(f"file '{last}'\n")
 
+    total_bytes = sum(os.path.getsize(fp) for fp in frame_files if os.path.exists(fp))
     _px_log(f"ugoira: {len(frame_files)} frames, list ready")
     return _safe_json({
         "success": True,
@@ -2874,6 +2875,7 @@ def _px_ugoira(illust_id, dl_dir, progress_callback=None):
         "ugoira_list": list_path,
         "ugoira_frames": len(frame_files),
         "platform": "pixiv",
+        "size_mb": round(total_bytes / (1024 * 1024), 2),
     })
 
 
@@ -3228,13 +3230,21 @@ def analyze_url(url):
                     "uploader": "", "thumbnail": "", "formats_count": 1, "ext": "mp4",
                 })
             # 非作品形态（主页/搜索/tag）fall through yt-dlp
-        # pximg.net 直链：图片直链形态即放行（下载走 _px_download 直链分支带 Referer）
+        # pximg.net 直链：图片直链形态即放行（下载走 _px_download 直链分支带 Referer）。
+        # zip（ugoira 压缩包）不放行：_px_download 直链分支的 _px_fetch_bytes 不带
+        # allow_zip 必拒 zip → 静默失败；zip 只属于动图作品流（_px_ugoira），不作为独立下载目标。
         if "pximg.net" in domain:
-            return _safe_json({
-                "success": True, "title": f"px_{url.rstrip('/').split('/')[-1].split('?')[0]}"[:200],
-                "duration": 0, "uploader": "", "thumbnail": "",
-                "formats_count": 1, "ext": "jpg",
-            })
+            last_seg = url.rstrip("/").split("/")[-1].split("?")[0]
+            if last_seg.lower().endswith(".zip"):
+                # fall through yt-dlp（必失败但语义正确：不伪造成可下载图片）
+                pass
+            else:
+                ext = "jpg" if last_seg.lower().endswith((".jpg", ".jpeg")) else ("png" if last_seg.lower().endswith(".png") else "jpg")
+                return _safe_json({
+                    "success": True, "title": f"px_{last_seg}"[:200],
+                    "duration": 0, "uploader": "", "thumbnail": "",
+                    "formats_count": 1, "ext": ext,
+                })
 
 
         # 抖音/西瓜特殊处理：识别阶段不跑 yt-dlp（DouyinIE/IxiguaIE 强依赖 fresh

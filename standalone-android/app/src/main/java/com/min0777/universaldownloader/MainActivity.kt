@@ -376,9 +376,9 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 hideProgress()
-                if (result.getBoolean("success")) {
-                    val filename = result.getString("filename")
-                    val sizeMb = result.getDouble("size_mb")
+                if (result.optBoolean("success")) {
+                    val filename = result.optString("filename", "")
+                    val sizeMb = result.optDouble("size_mb", 0.0)
 
                     // 多图任务: files 数组逐个落盘; 单文件: path 直落
                     val tempFiles = mutableListOf<String>()

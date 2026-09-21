@@ -54,3 +54,10 @@ def test_no_polling_config():
     assert '_ig_cookie_header()' in src
     assert '_cookies_file("www.instagram.com")' in src
     print("no-polling config OK")
+
+
+if __name__ == "__main__":
+    _fns = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
+    for _fn in _fns:
+        _fn()
+    print("ALL PASS")

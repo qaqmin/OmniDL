@@ -127,6 +127,7 @@ def test_ugoira_list():
 
     assert r["success"] and r["needs_ugoira"] is True, r
     assert r["ugoira_frames"] == 3, r
+    assert isinstance(r.get("size_mb"), float) and r["size_mb"] > 0, r  # P0-1: size_mb 缺键=Kotlin 崩溃面
     lst = open(r["ugoira_list"], encoding="utf-8").read().splitlines()
     # 每帧 file+duration 对 + 末尾重复最后一帧（concat demuxer 末帧时长保真）
     assert lst[0] == "file '" + os.path.join(tmp, "UD_px_999_ugoira", "000000.jpg") + "'", lst[0]
@@ -137,6 +138,30 @@ def test_ugoira_list():
     print("ugoira list OK")
 
 
+def test_pximg_direct_forms():
+    # P2-3: pximg 直链形态（原图/缩略）——无 illust id，detect 独立命中 pixiv +
+    # analyze 形态放行（下载走 _px_download 直链分支带 size_mb/filename 契约）
+    forms = [
+        "https://i.pximg.net/img-original/img/2024/01/01/12/00/00/123456789_p0.jpg",
+        "https://i.pximg.net/c/250x250_80_a2/img-master/img/2024/01/01/12/00/00/123456789_p0_square1200.jpg",
+    ]
+    for u in forms:
+        r = json.loads(downloader.detect_platform(u))
+        assert r["platform"] == "pixiv", (u, r)
+        a = json.loads(downloader.analyze_url(u))
+        assert a.get("success") and a["title"].startswith("px_123456789"), (u, a)
+    # extract_id 对直链仍返回 None（直链走 _px_download 直链分支）
+    assert downloader._px_extract_id(forms[0]) is None
+    # P2-4: ugoira zip 不放行（_px_fetch_bytes 直链分支不带 allow_zip 必拒 zip，
+    # 放行会 enable 前端按钮却下载失败——zip 只属于动图作品流 _px_ugoira）
+    zip_url = "https://i.pximg.net/img-zip-ugoira/2024/01/01/12/00/00/123456789_ugoira600x600.zip"
+    r = json.loads(downloader.detect_platform(zip_url))
+    assert r["platform"] == "pixiv", r
+    a = json.loads(downloader.analyze_url(zip_url))
+    assert a.get("success") is not True, a  # 不伪造成可下载图片
+    print("pximg direct forms OK")
+
+
 if __name__ == "__main__":
     test_extract_id_forms()
     test_normalize()
@@ -145,4 +170,5 @@ if __name__ == "__main__":
     test_no_polling_config()
     test_fetch_bytes_magic()
     test_ugoira_list()
+    test_pximg_direct_forms()
     print("ALL PASS")
