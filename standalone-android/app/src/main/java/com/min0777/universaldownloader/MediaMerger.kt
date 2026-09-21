@@ -89,12 +89,23 @@ object MediaMerger {
             onProgress?.invoke(100, "完成")
             return outPath
         }
-        // 2) 降级：固定帧率（丢弃精确延迟，帧序列 %06d 命名）
+        // 2) 降级：固定帧率（丢弃精确延迟，帧序列 %06d 命名）。
+        // 帧目录 = concat 清单首行 file 所在目录（downloader 解压到 dl_dir/UD_px_{id}_ugoira/，
+        // 清单在 dl_dir/，parentFile 拿到的是 dl_dir → 降级 %06d 永远匹配 0 个文件）。
+        // 扩展名按帧目录实际文件探测（pixiv 帧可为 png）。
         if (dir != null) {
+            val framesDir = runCatching {
+                File(listPath).readLines().firstOrNull { it.startsWith("file '") }
+                    ?.removePrefix("file '")?.removeSuffix("'")
+                    ?.let { File(it).parentFile }
+            }.getOrNull() ?: dir
+            val frameExt = framesDir.listFiles { f -> f.isFile }
+                ?.firstOrNull { f -> f.extension.lowercase() in listOf("jpg", "jpeg", "png") }
+                ?.extension?.lowercase() ?: "jpg"
             onProgress?.invoke(50, "尝试固定帧率合成...")
             val (ok2, log2) = runCatching {
                 val session = FFmpegKit.execute(
-                    "-y -framerate 10 -i \"${escape(File(dir, "%06d.jpg").absolutePath)}\" " +
+                    "-y -framerate 10 -i \"${escape(File(framesDir, "%06d.$frameExt").absolutePath)}\" " +
                     "-c:v $encoder $encOpts -pix_fmt yuv420p -movflags +faststart \"${escape(outPath)}\""
                 )
                 Pair(ReturnCode.isSuccess(session.returnCode), "RC=${session.returnCode}")

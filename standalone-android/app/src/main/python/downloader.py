@@ -2756,7 +2756,8 @@ def _px_cookie_header():
 
 def _px_api(path):
     """统一 ajax API getter：UA + Cookie + Referer + X-Requested-With。
-    解析 {"error":false,"body":...}；error==true 记日志返回 None。"""
+    解析 {"error":false,"body":...}；error==true/非 200 写 _px_last_error 后返回 None。"""
+    global _px_last_error
     import requests as _req
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
@@ -2766,14 +2767,28 @@ def _px_api(path):
     ck = _px_cookie_header()
     if ck:
         headers["Cookie"] = ck
-    r = _req.get(f"https://www.pixiv.net{path}", headers=headers, timeout=30)
+    try:
+        r = _req.get(f"https://www.pixiv.net{path}", headers=headers, timeout=30)
+    except Exception as e:
+        _px_last_error = f"网络请求失败：{type(e).__name__}"
+        _px_log(f"api {path} exception: {type(e).__name__}")
+        return None
     if r.status_code != 200:
+        # P1-1 错误归因：API 失败也写原因（带真实状态码）
+        if r.status_code == 403:
+            _px_last_error = "403 防盗链校验失败（Referer 缺失或 IP 受限）"
+        elif r.status_code == 404:
+            _px_last_error = "404 作品不存在或已删除"
+        else:
+            _px_last_error = f"HTTP {r.status_code}（Pixiv 接口请求失败）"
         _px_log(f"api {path} -> {r.status_code}")
         return None
     data = r.json()
     if data.get("error"):
+        _px_last_error = ("Pixiv 接口返回错误：" + str(data.get("message", "") or "")[:120]) or "Pixiv 接口返回错误"
         _px_log(f"api error: {data.get('message', '')[:120]}")
         return None
+    _px_last_error = ""  # 成功即清零（P1-1）
     return data.get("body")
 
 
@@ -2793,8 +2808,11 @@ def _px_fetch_bytes(url, referer="https://www.pixiv.net/", allow_zip=False):
     }
     r = _req.get(url, headers=headers, timeout=60)
     if r.status_code != 200:
-        _px_last_error = f"403 防盗链校验失败（Referer 缺失或 IP 受限）"
-        _px_last_error = f"403 防盗链校验失败（Referer 缺失或 IP 受限）"
+        # P1-1 错误归因：带真实状态码（403=防盗链，其余如实），不硬编码 403
+        if r.status_code == 403:
+            _px_last_error = "403 防盗链校验失败（Referer 缺失或 IP 受限）"
+        else:
+            _px_last_error = f"HTTP {r.status_code}（图片下载失败）"
         _px_log(f"fetch {url[:80]} -> {r.status_code}")
         return None
     data = r.content
@@ -2804,9 +2822,9 @@ def _px_fetch_bytes(url, referer="https://www.pixiv.net/", allow_zip=False):
         ok = True
     if not ok or len(data) < 1024:
         _px_last_error = "响应内容不是有效图片数据"
-        _px_last_error = "响应内容不是有效图片数据"
         _px_log(f"bad magic/size: {data[:8]}")
         return None
+    _px_last_error = ""  # 成功即清零（P1-1：防旧归因漂移到下一次失败）
     return data
 
 
@@ -3513,10 +3531,13 @@ def download_video(url, progress_callback=None):
         elif "pixiv.net" in domain or "pximg.net" in domain:
             # Pixiv 专管线（Web API + PHPSESSID cookie）：ugoira/单图/多图统一处理。
             # i.pximg.net 强校验 Referer（管线内已带）；失败降级通用 yt-dlp。
-            px = _px_download(url, dl_dir, progress_callback)
-            if px:
-                return px
-            # 降级：通用 yt-dlp（公开作品兜底）
+            # P2-2: 详情失败（需登录/R-18/404 等）现在返回 success=false 的 error JSON——
+            # 直接收下短路（artwork 页 yt-dlp 无视频格式，降级必失败还慢）。
+            # None（管线未处理形态，如纯 pximg 直链已分流走图片路径）→ 透传通用提取器兜底。
+            px_raw = _px_download(url, dl_dir, progress_callback)
+            if px_raw:
+                return px_raw
+            # None：降级通用 yt-dlp（公开作品兜底）
             if has_ff:
                 opts["format"] = "best[ext=mp4]/best"
             else:
@@ -4137,7 +4158,7 @@ def download_image(url):
             _px_log("download_image: _px_download failed, stop fallback")
             return _safe_json({
                 "success": False,
-                "error": "Pixiv 下载失败：作品可能需要登录（R-18/关注限定）或网络受限，请先点 Pixiv 登录后重试",
+                "error": "Pixiv 下载失败：" + (_px_last_error or "作品可能需要登录（R-18/关注限定）或网络受限") + "，请先点 Pixiv 登录后重试",
             })
 
 
@@ -4213,17 +4234,20 @@ def download_image(url):
 
         filename = f"UD_{url_hash}.{ext}"
         filepath = os.path.join(dl_dir, filename)
+        # P3: 先读首块验魔数再写盘（超大错误响应整份写盘后才删 → 改为流式边读边验首块）
+        first = None
         with open(filepath, "wb") as f:
             for chunk in resp.iter_content(8192):
+                if first is None:
+                    first = chunk
+                    head = chunk[:8]
+                    ok_magic = (head[:2] == b"\xff\xd8" or head[:8] == b"\x89PNG\r\n\x1a\n"
+                                or head[:4] == b"RIFF" or head[:4] == b"GIF8" or head[4:8] == b"ftyp")
+                    if not ok_magic:
+                        f.close()
+                        os.remove(filepath)
+                        return _safe_json({"success": False, "error": "下载内容不是有效图片，已取消保存"})
                 f.write(chunk)
-
-        with open(filepath, "rb") as f:
-            head = f.read(8)
-        ok_magic = (head[:2] == b"\xff\xd8" or head[:8] == b"\x89PNG\r\n\x1a\n"
-                    or head[:4] == b"RIFF" or head[:4] == b"GIF8" or head[4:8] == b"ftyp")
-        if not ok_magic:
-            os.remove(filepath)
-            return _safe_json({"success": False, "error": "下载内容不是有效图片，已取消保存"})
 
         size = os.path.getsize(filepath)
         if size < 1024:

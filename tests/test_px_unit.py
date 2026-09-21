@@ -163,19 +163,79 @@ def test_pximg_direct_forms():
 
 
 def test_image_guard():
-    # Tester E2E 返工：①通用图片提取器 HTML 当图存修复（content-type 拒 + 魔数校验）
-    # ②download_image pixiv 分支失败短路（不透传通用提取器）③403 友好文案
-    src = open(os.path.join(os.path.dirname(__file__), '..', 'standalone-android', 'app', 'src', 'main', 'python', 'downloader.py'), encoding='utf-8').read()
-    # ① content-type 拒 + 下载后魔数校验
-    assert '"该链接返回的是网页而非图片，无法直接下载"' in src
-    assert '"下载内容不是有效图片，已取消保存"' in src
-    assert 'ok_magic = (head[:2] == b"' in src
-    # ② pixiv 失败短路
-    assert 'download_image: _px_download failed, stop fallback' in src
-    # ③ _px_last_error 友好文案链
-    assert '_px_last_error' in src
-    assert '_px_last_error = f"403' in src
-    print("image guard OK")
+    # ④ 行为断言（参照 Reviewer probe_px.py）：桩 requests，验证真实行为而非 grep 源码
+    import types
+    import downloader as dl
+
+    real_requests = sys.modules.get("requests")
+    real_api = dl._px_api
+
+    def fake_get(status, content, ctype="image/jpeg"):
+        def _get(url, **kw):
+            if kw.get("stream"):
+                return types.SimpleNamespace(
+                    status_code=status, headers={"content-type": ctype},
+                    raise_for_status=lambda: (_ for _ in ()).throw(Exception("HTTP %d" % status)) if status >= 400 else None,
+                    iter_content=lambda n: iter([content]),
+                    text="", content=content)
+            return types.SimpleNamespace(status_code=status, headers={"content-type": ctype},
+                                         text="", content=content, json=lambda: {})
+        return _get
+
+    tmp = os.path.join(os.path.dirname(__file__), "_px_guard_tmp")
+    os.makedirs(tmp, exist_ok=True)
+
+    # 行为1：真实 403 → fetch_bytes 拒绝 + _px_last_error 带 403 归因；非 403(如 429)不写 403
+    sys.modules["requests"] = types.SimpleNamespace(get=fake_get(403, b"<html>x" * 300))
+    dl._px_last_error = ""
+    assert dl._px_fetch_bytes("https://i.pximg.net/x") is None
+    assert "403" in dl._px_last_error, dl._px_last_error
+    sys.modules["requests"] = types.SimpleNamespace(get=fake_get(429, b"<html>x" * 300))
+    dl._px_last_error = ""
+    assert dl._px_fetch_bytes("https://i.pximg.net/x") is None
+    assert "403" not in dl._px_last_error and "429" in dl._px_last_error, dl._px_last_error
+
+    # 行为2：残留污染已根修——403 fetch 后下一次 API 网络异常写入新归因（不残留 403）
+    sys.modules["requests"] = types.SimpleNamespace(
+        get=lambda *a, **k: (_ for _ in ()).throw(ConnectionError("reset")))
+    dl._px_last_error = ""
+    body = dl._px_api("/ajax/illust/1")
+    assert body is None and "网络请求失败" in dl._px_last_error and "403" not in dl._px_last_error, dl._px_last_error
+
+    # 行为3：下载成功后 _px_last_error 清零（防漂移）
+    sys.modules["requests"] = types.SimpleNamespace(get=fake_get(200, b"\xff\xd8\xff\xe0" + b"x" * 3000))
+    dl._px_last_error = ""
+    assert dl._px_fetch_bytes("https://i.pximg.net/x") is not None
+    assert dl._px_last_error == "", dl._px_last_error
+
+    # 行为4：generic extractor——HTML(text/html) 拒 / HTML 伪装 image/jpeg 拒（魔数）/ 真 JPEG 存
+    sys.modules["requests"] = types.SimpleNamespace(get=fake_get(200, b"<!DOCTYPE html>" * 300, "text/html"))
+    dl._px_last_error = ""
+    r1 = json.loads(dl.download_image("https://example.com/page"))
+    assert r1["success"] is False and "网页" in r1["error"], r1
+    sys.modules["requests"] = types.SimpleNamespace(get=fake_get(200, b"<!DOCTYPE html>" * 300, "image/jpeg"))
+    r2 = json.loads(dl.download_image("https://example.com/page"))
+    assert r2["success"] is False and "不是有效图片" in r2["error"], r2
+    sys.modules["requests"] = types.SimpleNamespace(get=fake_get(200, b"\xff\xd8\xff\xe0" + b"x" * 3000, "image/jpeg"))
+    r3 = json.loads(dl.download_image("https://example.com/page"))
+    assert r3["success"] is True and r3["filename"].rsplit(".", 1)[-1] in ("jpg", "jpeg"), r3
+
+    # 行为5：真实 403 在 _px_download 链路（详情成功→图片 403）→ download_image 短路文案带 403 归因
+    dl._px_api = lambda p: {"illustType": 0, "pageCount": 1, "title": "t",
+                            "urls": {"original": "https://i.pximg.net/img-original/img/x/1_p0.jpg"}}
+    sys.modules["requests"] = types.SimpleNamespace(get=fake_get(403, b"<html>", "text/html"))
+    dl._px_last_error = ""
+    r4 = json.loads(dl.download_image("https://www.pixiv.net/artworks/222"))
+    assert r4["success"] is False and "403" in r4["error"], r4
+
+    # 清理
+    if real_requests is not None: sys.modules["requests"] = real_requests
+    dl._px_api = real_api
+    dl._px_last_error = ""
+    import shutil
+    shutil.rmtree(tmp, ignore_errors=True)
+    print("image guard OK (behavioral)")
+
 
 
 if __name__ == "__main__":
