@@ -62,11 +62,21 @@ object MediaMerger {
                        onProgress: ((Int, String) -> Unit)? = null): String? {
         onProgress?.invoke(5, "合成动图...")
         val dir = File(listPath).parentFile
+        // 编码器探测：ffmpeg-kit-main 默认构建无 gpl/libx264，运行时 -encoders 探测，
+        // 有 libx264 用它（压缩率好），否则用内置 mpeg4（任何构建都存在）
+        var encoder = "mpeg4"
+        var encOpts = "-q:v 3"
+        runCatching {
+            val s = FFmpegKit.execute("-encoders")
+            val out = s.allLogsAsString ?: ""
+            if (out.contains(" libx264 ")) { encoder = "libx264"; encOpts = "-crf 20 -preset veryfast" }
+        }
+        android.util.Log.d("OmniDL-Merge", "ugoira encoder=$encoder")
         // 1) 主路径：concat demuxer（保真 per-frame duration）
         val (ok, sessionLog) = runCatching {
             val session = FFmpegKit.execute(
-                "-y -f concat -safe 0 -i \\\"${escape(listPath)}\\\" " +
-                "-c:v libx264 -pix_fmt yuv420p -movflags +faststart -r 30 \\\"${escape(outPath)}\\\""
+                "-y -f concat -safe 0 -i \"${escape(listPath)}\" " +
+                "-c:v $encoder $encOpts -pix_fmt yuv420p -movflags +faststart -r 30 \"${escape(outPath)}\""
             )
             val all = session.allLogsAsString ?: ""
             val tail = if (all.length > 3000) all.substring(all.length - 3000) else all
@@ -84,8 +94,8 @@ object MediaMerger {
             onProgress?.invoke(50, "尝试固定帧率合成...")
             val (ok2, log2) = runCatching {
                 val session = FFmpegKit.execute(
-                    "-y -framerate 10 -i \\\"${escape(File(dir, "%06d.jpg").absolutePath)}\\\" " +
-                    "-c:v libx264 -pix_fmt yuv420p -movflags +faststart \\\"${escape(outPath)}\\\""
+                    "-y -framerate 10 -i \"${escape(File(dir, "%06d.jpg").absolutePath)}\" " +
+                    "-c:v $encoder $encOpts -pix_fmt yuv420p -movflags +faststart \"${escape(outPath)}\""
                 )
                 Pair(ReturnCode.isSuccess(session.returnCode), "RC=${session.returnCode}")
             }.getOrElse { e ->

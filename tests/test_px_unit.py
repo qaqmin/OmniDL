@@ -66,10 +66,83 @@ def test_no_polling_config():
     print("no-polling config OK")
 
 
+def test_fetch_bytes_magic():
+    # 三态桩测试：zip（allow_zip 放行/拒绝）/jpeg/HTML 假产物
+    import types
+    import downloader
+
+    class _Resp:
+        def __init__(self, content): self.content = content; self.status_code = 200
+    real_requests = sys.modules.get("requests")
+
+    def run(content, **kw):
+        fake = types.SimpleNamespace(get=lambda *a, **k: _Resp(content))
+        sys.modules["requests"] = fake
+        try:
+            return downloader._px_fetch_bytes("https://i.pximg.net/x", **kw)
+        finally:
+            if real_requests is not None: sys.modules["requests"] = real_requests
+
+    jpeg = b"\xff\xd8\xff" + b"x" * 2048
+    zipp = b"PK\x03\x04" + b"x" * 2048
+    html = b"<html>" + b"x" * 2048
+    assert run(jpeg) is not None                       # jpeg 放行
+    assert run(zipp) is None                           # zip 不进图片白名单
+    assert run(zipp, allow_zip=True) is not None       # ugoira 显式放行
+    assert run(html) is None                           # HTML 假产物拒绝
+    print("fetch_bytes magic OK")
+
+
+def test_ugoira_list():
+    # ugoira 清单端到端：造 zip（3 帧 + 各自 delay）→ 走 _px_ugoira 的解压+清单段
+    # （_px_api/_px_fetch_bytes 打桩：meta 假响应 + zip 假字节）
+    import types, zipfile, io, json as _json
+    import downloader
+
+    tmp = os.path.join(os.path.dirname(__file__), "_px_ugoira_tmp")
+    os.makedirs(tmp, exist_ok=True)
+    frames = [{"file": "000000.jpg", "delay": 100},
+              {"file": "000001.jpg", "delay": 50},
+              {"file": "000002.jpg", "delay": 200}]
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for fr in frames:
+            zf.writestr(fr["file"], b"\xff\xd8\xff" + b"x" * 2048)
+    zip_bytes = buf.getvalue()
+    meta = {"error": False, "body": {"originalSrc": "https://i.pximg.net/z.zip", "frames": frames}}
+
+    real_requests = sys.modules.get("requests")
+    real_api = downloader._px_api
+    real_fetch = downloader._px_fetch_bytes
+    sys.modules["requests"] = types.SimpleNamespace(get=lambda *a, **k: types.SimpleNamespace(
+        status_code=200, content=b"", json=lambda: meta))
+    downloader._px_api = lambda path: meta["body"]
+    downloader._px_fetch_bytes = lambda url, **kw: zip_bytes
+    try:
+        r = json.loads(downloader._px_ugoira("999", tmp))
+    finally:
+        if real_requests is not None: sys.modules["requests"] = real_requests
+        downloader._px_api = real_api
+        downloader._px_fetch_bytes = real_fetch
+
+    assert r["success"] and r["needs_ugoira"] is True, r
+    assert r["ugoira_frames"] == 3, r
+    lst = open(r["ugoira_list"], encoding="utf-8").read().splitlines()
+    # 每帧 file+duration 对 + 末尾重复最后一帧（concat demuxer 末帧时长保真）
+    assert lst[0] == "file '" + os.path.join(tmp, "UD_px_999_ugoira", "000000.jpg") + "'", lst[0]
+    assert lst[1] == "duration 0.100", lst[1]
+    assert lst[3] == "duration 0.050", lst[3]
+    assert lst[5] == "duration 0.200", lst[5]
+    assert lst[6] == "file '" + os.path.join(tmp, "UD_px_999_ugoira", "000002.jpg") + "'", lst[6]
+    print("ugoira list OK")
+
+
 if __name__ == "__main__":
     test_extract_id_forms()
     test_normalize()
     test_detect_routing()
     test_analyze_passthrough()
     test_no_polling_config()
+    test_fetch_bytes_magic()
+    test_ugoira_list()
     print("ALL PASS")

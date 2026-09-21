@@ -2777,9 +2777,11 @@ def _px_api(path):
     return data.get("body")
 
 
-def _px_fetch_bytes(url, referer="https://www.pixiv.net/"):
+def _px_fetch_bytes(url, referer="https://www.pixiv.net/", allow_zip=False):
     """带 Referer 的二进制下载 + 魔数校验（JPEG/PNG/WEBP/MP4），防 HTML 假产物。
-    i.pximg.net 缺 Referer 即 403（设计 §4.1）。"""
+    i.pximg.net 缺 Referer 即 403（设计 §4.1）。
+    allow_zip=True 时放行 zip 魔数（PK\x03\x04）——ugoira 帧包专用，
+    zip 不进图片白名单（图片路径仍拒绝 zip 假产物）。"""
     import requests as _req
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
@@ -2792,6 +2794,8 @@ def _px_fetch_bytes(url, referer="https://www.pixiv.net/"):
     data = r.content
     ok = (data[:2] == b"\xff\xd8" or data[:8] == b"\x89PNG\r\n\x1a\n"
           or data[:4] == b"RIFF" or data[4:8] == b"ftyp")
+    if allow_zip and data[:4] == b"PK\x03\x04":
+        ok = True
     if not ok or len(data) < 1024:
         _px_log(f"bad magic/size: {data[:8]}")
         return None
@@ -2821,8 +2825,8 @@ def _px_ugoira(illust_id, dl_dir, progress_callback=None):
         _px_log("ugoira meta incomplete")
         return None
 
-    # zip 下载（i.pximg.net/img-zip-ugoira/ 同样需要 Referer）
-    data = _px_fetch_bytes(src)
+    # zip 下载（i.pximg.net/img-zip-ugoira/ 同样需要 Referer；显式放行 zip 魔数）
+    data = _px_fetch_bytes(src, allow_zip=True)
     if not data:
         _px_log("ugoira zip download failed")
         return None
@@ -2885,6 +2889,32 @@ def _px_download(url, dl_dir, progress_callback=None, base_opts=None):
 
     _px_log(f"enter: url={url[:80]}")
     illust_id = _px_extract_id(url)
+    # pximg.net 直链（无 illust id）：带 Referer 落盘（防盗链 403，文件名取 URL 末段）
+    if "pximg.net" in url and not illust_id:
+        data = _px_fetch_bytes(url)
+        if not data:
+            return None
+        ext = "jpg"
+        if data[:8] == b"\x89PNG\r\n\x1a\n":
+            ext = "png"
+        elif data[:4] == b"RIFF":
+            ext = "webp"
+        base = url.rstrip("/").split("/")[-1].split("?")[0] or "pximg"
+        fp = os.path.join(dl_dir, f"UD_px_{base}.{ext}")
+        with open(fp, "wb") as fh:
+            fh.write(data)
+        _px_log(f"direct: {os.path.basename(fp)} {len(data)}B")
+        return _safe_json({
+            "success": True,
+            "files": [fp],
+            "filename": os.path.basename(fp),
+            "path": fp,
+            "needs_remux": False,
+            "size_mb": round(len(data) / (1024 * 1024), 2),
+            "platform": "pixiv",
+            "title": os.path.basename(fp),
+        })
+
     if not illust_id:
         _px_log("illust id not found")
         return None
@@ -3198,6 +3228,14 @@ def analyze_url(url):
                     "uploader": "", "thumbnail": "", "formats_count": 1, "ext": "mp4",
                 })
             # 非作品形态（主页/搜索/tag）fall through yt-dlp
+        # pximg.net 直链：图片直链形态即放行（下载走 _px_download 直链分支带 Referer）
+        if "pximg.net" in domain:
+            return _safe_json({
+                "success": True, "title": f"px_{url.rstrip('/').split('/')[-1].split('?')[0]}"[:200],
+                "duration": 0, "uploader": "", "thumbnail": "",
+                "formats_count": 1, "ext": "jpg",
+            })
+
 
         # 抖音/西瓜特殊处理：识别阶段不跑 yt-dlp（DouyinIE/IxiguaIE 强依赖 fresh
         # cookies，识别必失败 → btnDownload 永不 enable → 下载阶段直链管线死锁不可达）。
