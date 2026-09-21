@@ -31,7 +31,7 @@ object PythonBridge {
 
 
     // analyze/extract 共用识别池；detect 纯本地字符串匹配（无网络）独立池；
-    // download 用独立池 + 心跳式看门狗（120s 无进度判停滞 + 1800s 硬顶）
+    // download 用独立池 + 心跳式看门狗（视频 120s/图片 180s 无进度判停滞 + 1800s 硬顶）
     private val analyzeGuard = Guard("py-analyze", opName = "识别")
     private val detectGuard = Guard("py-detect", opName = "识别")
     private val downloadGuard = Guard("py-download", opName = "下载")
@@ -107,17 +107,20 @@ object PythonBridge {
     }
 
     /**
-     * 下载单张图片（带 300s 下载级守护——P1：裸 callAttr 挂死则 coroutine 不
+     * 下载单张/多图（带心跳看门狗——P1：裸 callAttr 挂死则 coroutine 不
      * resume，MainActivity 的 isDownloading=false 在 finally 永不执行，入口全
-     * 锁死只能重启。用 DOWNLOAD_TIMEOUT_S 而非 25s：多图/ugoira 合法串行可达
-     * 数分钟，识别级超时会误杀）。
+     * 锁死只能重启。stallS=180 无进度判停滞 + 1800s 硬顶（推进中顺延）：
+     * Python 侧三处多图路径（px/ig/wx）progress_callback 已透传并逐张回调
+     * "saved <文件名>"，20 页 Pixiv / 10 图 IG carousel >180s 时只要逐张
+     * 在推进就不被误杀）。
      */
     fun downloadImage(url: String, onProgress: ((Int, String) -> Unit)? = null): JSONObject {
         init(MyApp.instance)
         val module = getModule()
         // P2-1: 心跳看门狗——Python 侧每张图回调（progress_callback → "saved <文件名>"）
-        // 刷新 lastBeat，合法多图（xhs 18 图/微信几十张串行）不误杀；120s 无进度判停滞、
-        // 1800s 硬顶。partial：收集已落盘文件名，超时 JSON 带 partial 列表（已下载文件不丢）。
+        // 刷新 lastBeat，合法多图（px 20 页/ig carousel/wx 几十张串行）不误杀；
+        // 180s 无进度判停滞、1800s 硬顶（推进中顺延）。partial：收集已落盘文件名，
+        // 超时 JSON 带 partial 列表（已下载文件不丢）。
         val partial = java.util.Collections.synchronizedList(mutableListOf<String>())
         val heartbeatRefImg = java.util.concurrent.atomic.AtomicReference<(() -> Unit)?>(null)
         val cbObj = onProgress?.let { cb ->

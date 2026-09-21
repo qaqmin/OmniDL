@@ -2570,7 +2570,7 @@ def _ig_media_info_download(url, dl_dir, code, progress_callback=None):
         files.append(fp)
         if progress_callback is not None:
             try:
-                progress_callback(int(100 * (i + 1) / len(carousel)), f"{i+1}/{len(carousel)}")
+                progress_callback(int(100 * (i + 1) / len(carousel)), "saved " + os.path.basename(fp))
             except Exception:
                 pass
         _time.sleep(0.5)  # 风控收紧：单帖内逐张 0.5s 间隔
@@ -3013,7 +3013,7 @@ def _px_download(url, dl_dir, progress_callback=None, base_opts=None):
             _px_log(f"page {i}: {len(data)}B")
             if progress_callback is not None:
                 try:
-                    progress_callback(int(100 * (i + 1) / len(img_urls)), f"{i+1}/{len(img_urls)}")
+                    progress_callback(int(100 * (i + 1) / len(img_urls)), "saved " + os.path.basename(fp))
                 except Exception:
                     pass
             if i < len(img_urls) - 1:
@@ -3763,9 +3763,13 @@ def download_video(url, progress_callback=None):
 
 
 def _make_progress_hook(cb):
-    """cb 可为 Python callable 或 Chaquopy 传入的 Java DownloadProgressCallback 对象"""
+    """cb 可为 Python callable 或 Chaquopy 传入的 Java DownloadProgressCallback 对象。
+    心跳兜底：total_bytes/estimate 都缺的源（t==0）不能整段零回调——
+    看门狗 120s 无进度判停滞会误杀合法下载，此时按 10% 步进发心跳。"""
     class Hook:
-        def __init__(s, c): s.c = c
+        def __init__(s, c):
+            s.c = c
+            s.last_beat_pct = -10
         def __call__(s, d):
             if d.get("status") == "downloading" and s.c:
                 t = d.get("total_bytes") or d.get("total_bytes_estimate", 0)
@@ -3773,6 +3777,13 @@ def _make_progress_hook(cb):
                 if t > 0:
                     try: s.c(int(dl*100/t), f"{d.get('speed',0)/1024/1024:.1f} MB/s" if d.get('speed') else "")
                     except Exception: pass
+                else:
+                    # 心跳兜底：无总大小的源按已下载 1MB 步进发回调（防看门狗误杀）
+                    mb = dl // (1024*1024)
+                    if mb != s.last_beat_pct:
+                        s.last_beat_pct = mb
+                        try: s.c(min(99, mb), f"{dl/1024/1024:.1f} MB")
+                        except Exception: pass
             elif d.get("status") == "finished" and s.c:
                 try: s.c(100, "处理中...")
                 except Exception: pass
@@ -4154,14 +4165,14 @@ def download_image(url, progress_callback=None):
 
         # 微信图文整页链接：走 _wx_download（picture_page_info_list → 原图+实况配对）
         if "mp.weixin.qq.com" in url:
-            wx = _wx_download(url, dl_dir, None)
+            wx = _wx_download(url, dl_dir, progress_callback)
             if wx:
                 return wx
 
         # Pixiv 作品链接 + pximg.net 直链：走 _px_download（Web API，ugoira/单图/多图
         # 统一处理；pximg.net 直链由其内部带 Referer 下载，防 403 防盗链）。
         if "pixiv.net" in url or "pximg.net" in url:
-            px = _px_download(url, dl_dir, None)
+            px = _px_download(url, dl_dir, progress_callback)
             if px:
                 return px
             # 短路：_px_download 失败（需登录/R-18/403）不透传通用提取器——
@@ -4177,7 +4188,7 @@ def download_image(url, progress_callback=None):
         # 失败（纯图片帖 yt-dlp 无视频格式）→ og:image 兜底（HTML 内嵌无登录直链，
         # 实测 PC 200 提取成功），再失败透传通用图片提取。
         if "instagram.com" in url:
-            ig = _ig_download(url, dl_dir, None, _ytdlp_base_opts())
+            ig = _ig_download(url, dl_dir, progress_callback, _ytdlp_base_opts())
             if ig:
                 return ig
             try:
@@ -4211,7 +4222,7 @@ def download_image(url, progress_callback=None):
         # media info API 主路径（与 download_video 同款）：多图 carousel + 原图分辨率
         try:
             code = _ig_extract_id(url) or "ig"
-            api_files = _ig_media_info_download(url, dl_dir, code, None)
+            api_files = _ig_media_info_download(url, dl_dir, code, progress_callback)
             if api_files:
                 total = sum(os.path.getsize(x) for x in api_files)
                 _ig_log(f"done (media info API via image path): {len(api_files)} file(s)")

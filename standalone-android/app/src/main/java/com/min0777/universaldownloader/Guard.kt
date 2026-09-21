@@ -48,6 +48,7 @@ class Guard(val poolName: String, private val opName: String = "识别") {
             poisoned = true
             "{\"success\": false, \"timeout\": true, \"error\": \"" + opName + "超时（" + timeoutS + "s），请检查网络后重试\"}"
         } catch (e: InterruptedException) {
+            future?.cancel(true)
             Thread.currentThread().interrupt()  // 恢复中断标志
             "{\"success\": false, \"error\": \"" + opName + "已中断\"}"
         } catch (e: RejectedExecutionException) {
@@ -65,6 +66,7 @@ class Guard(val poolName: String, private val opName: String = "识别") {
                 poisoned = true
                 "{\"success\": false, \"timeout\": true, \"error\": \"" + opName + "超时（" + timeoutS + "s），请检查网络后重试\"}"
             } catch (ie: InterruptedException) {
+                future?.cancel(true)
                 Thread.currentThread().interrupt()
                 "{\"success\": false, \"error\": \"" + opName + "已中断\"}"
             } catch (ex: Exception) {
@@ -89,13 +91,14 @@ class Guard(val poolName: String, private val opName: String = "识别") {
             rebuild()
             val lastBeat = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
             future = executor.submit<String> { fn { lastBeat.set(System.currentTimeMillis()) } }
-            val deadline = System.currentTimeMillis() + hardS * 1000
+            var deadline = System.currentTimeMillis() + hardS * 1000
             while (true) {
                 try {
                     return future!!.get(pollS, TimeUnit.SECONDS)
                 } catch (te: TimeoutException) {
                     val now = System.currentTimeMillis()
-                    if (now - lastBeat.get() > stallS * 1000) {
+                    val beating = now - lastBeat.get() <= stallS * 1000
+                    if (!beating) {
                         future?.cancel(true)
                         poisoned = true
                         return "{\"success\": false, \"timeout\": true, \"stall\": true, \"error\": \"" + opName + "停滞超过" + stallS + "s 无进度，已中止（网络卡死或源不可达），请重试\""
@@ -105,8 +108,10 @@ class Guard(val poolName: String, private val opName: String = "识别") {
                         poisoned = true
                         return "{\"success\": false, \"timeout\": true, \"error\": \"" + opName + "超时（硬顶" + hardS + "s），已中止\""
                     }
-                    // 仍在推进（有心跳且未到硬顶）→ 继续等
+                    // 仍在推进 → 硬顶顺延（合法长下载只要在推进就不被 1800s 固定顶误杀）
+                    deadline = now + hardS * 1000
                 } catch (ie: InterruptedException) {
+                    future?.cancel(true)
                     Thread.currentThread().interrupt()
                     return "{\"success\": false, \"error\": \"" + opName + "已中断\""
                 }
