@@ -24,6 +24,11 @@ object PythonBridge {
     @Volatile private var executorField: ExecutorService = Executors.newSingleThreadExecutor { r ->
         Thread(r).apply { isDaemon = true; name = "py-analyze" }
     }
+    // P2④: detect_platform 纯本地字符串匹配（无网络）——独立 executor，
+    // 不与 analyze 排队（挂死任务占死 analyze 池时 detect 仍即时返回）
+    @Volatile private var detectExecutorField: ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread(r).apply { isDaemon = true; name = "py-detect" }
+    }
     private const val ANALYZE_TIMEOUT_S = 25L
 
     fun init(context: Context) {
@@ -41,9 +46,9 @@ object PythonBridge {
     @Volatile private var executorPoisoned = false
 
     /** 超时守护执行：fn 在守护线程跑，超时返回 error JSON（不挂 UI） */
-    private fun withTimeout(timeoutS: Long, fn: () -> String): JSONObject {
+    private fun withTimeout(timeoutS: Long, fn: () -> String, executor: ExecutorService? = null): JSONObject {
         return try {
-            val future = ensureExecutor().submit<String> { fn() }
+            val future = (executor ?: ensureExecutor()).submit<String> { fn() }
             JSONObject(future.get(timeoutS, TimeUnit.SECONDS))
         } catch (e: TimeoutException) {
             // 挂死任务占死 single-thread executor → 标记重建（旧线程 shutdownNow 中断，后续调用换新线程）
@@ -114,7 +119,7 @@ object PythonBridge {
      */
     fun analyzeUrl(url: String): JSONObject {
         init(MyApp.instance)
-        return withTimeout(ANALYZE_TIMEOUT_S) { getModule().callAttr("analyze_url", url).toString() }
+        return withTimeout(ANALYZE_TIMEOUT_S, fn = { getModule().callAttr("analyze_url", url).toString() })
     }
 
     /**
@@ -150,7 +155,7 @@ object PythonBridge {
      */
     fun extractImages(url: String): JSONObject {
         init(MyApp.instance)
-        return withTimeout(ANALYZE_TIMEOUT_S) { getModule().callAttr("extract_images_from_page", url).toString() }
+        return withTimeout(ANALYZE_TIMEOUT_S, fn = { getModule().callAttr("extract_images_from_page", url).toString() })
     }
 
     /**
@@ -158,6 +163,6 @@ object PythonBridge {
      */
     fun detectPlatform(url: String): JSONObject {
         init(MyApp.instance)
-        return withTimeout(ANALYZE_TIMEOUT_S) { getModule().callAttr("detect_platform", url).toString() }
+        return withTimeout(ANALYZE_TIMEOUT_S, { getModule().callAttr("detect_platform", url).toString() }, detectExecutorField)
     }
 }
