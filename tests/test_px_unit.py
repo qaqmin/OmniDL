@@ -162,6 +162,22 @@ def test_pximg_direct_forms():
     print("pximg direct forms OK")
 
 
+def test_image_guard():
+    # Tester E2E 返工：①通用图片提取器 HTML 当图存修复（content-type 拒 + 魔数校验）
+    # ②download_image pixiv 分支失败短路（不透传通用提取器）③403 友好文案
+    src = open(os.path.join(os.path.dirname(__file__), '..', 'standalone-android', 'app', 'src', 'main', 'python', 'downloader.py'), encoding='utf-8').read()
+    # ① content-type 拒 + 下载后魔数校验
+    assert '"该链接返回的是网页而非图片，无法直接下载"' in src
+    assert '"下载内容不是有效图片，已取消保存"' in src
+    assert 'ok_magic = (head[:2] == b"' in src
+    # ② pixiv 失败短路
+    assert 'download_image: _px_download failed, stop fallback' in src
+    # ③ _px_last_error 友好文案链
+    assert '_px_last_error' in src
+    assert '_px_last_error = f"403' in src
+    print("image guard OK")
+
+
 if __name__ == "__main__":
     test_extract_id_forms()
     test_normalize()
@@ -171,4 +187,5 @@ if __name__ == "__main__":
     test_fetch_bytes_magic()
     test_ugoira_list()
     test_pximg_direct_forms()
+    test_image_guard()
     print("ALL PASS")

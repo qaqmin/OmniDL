@@ -2777,11 +2777,15 @@ def _px_api(path):
     return data.get("body")
 
 
+# Pixiv 最近一次失败原因（供 _px_download 下载失败时组用户友好文案）
+_px_last_error = ""
+
 def _px_fetch_bytes(url, referer="https://www.pixiv.net/", allow_zip=False):
     """带 Referer 的二进制下载 + 魔数校验（JPEG/PNG/WEBP/MP4），防 HTML 假产物。
     i.pximg.net 缺 Referer 即 403（设计 §4.1）。
     allow_zip=True 时放行 zip 魔数（PK\x03\x04）——ugoira 帧包专用，
     zip 不进图片白名单（图片路径仍拒绝 zip 假产物）。"""
+    global _px_last_error
     import requests as _req
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
@@ -2789,6 +2793,8 @@ def _px_fetch_bytes(url, referer="https://www.pixiv.net/", allow_zip=False):
     }
     r = _req.get(url, headers=headers, timeout=60)
     if r.status_code != 200:
+        _px_last_error = f"403 防盗链校验失败（Referer 缺失或 IP 受限）"
+        _px_last_error = f"403 防盗链校验失败（Referer 缺失或 IP 受限）"
         _px_log(f"fetch {url[:80]} -> {r.status_code}")
         return None
     data = r.content
@@ -2797,6 +2803,8 @@ def _px_fetch_bytes(url, referer="https://www.pixiv.net/", allow_zip=False):
     if allow_zip and data[:4] == b"PK\x03\x04":
         ok = True
     if not ok or len(data) < 1024:
+        _px_last_error = "响应内容不是有效图片数据"
+        _px_last_error = "响应内容不是有效图片数据"
         _px_log(f"bad magic/size: {data[:8]}")
         return None
     return data
@@ -2925,7 +2933,10 @@ def _px_download(url, dl_dir, progress_callback=None, base_opts=None):
         body = _px_api(f"/ajax/illust/{illust_id}")
         if not body:
             _px_log("illust detail failed (可能需要登录/R-18)")
-            return None
+            return _safe_json({
+                "success": False,
+                "error": "Pixiv 作品获取失败：" + (_px_last_error or "作品可能需要登录（R-18/关注限定）或网络受限") + "，请先点 Pixiv 登录后重试",
+            })
 
         illust_type = body.get("illustType")
         page_count = body.get("pageCount", 1)
@@ -4121,6 +4132,14 @@ def download_image(url):
             px = _px_download(url, dl_dir, None)
             if px:
                 return px
+            # 短路：_px_download 失败（需登录/R-18/403）不透传通用提取器——
+            # artwork 页 HTML 无有效 og:image，透传会把 HTML 当图存（Tester 实机 UD_xxx.jpg 魔数 <!D）
+            _px_log("download_image: _px_download failed, stop fallback")
+            return _safe_json({
+                "success": False,
+                "error": "Pixiv 下载失败：作品可能需要登录（R-18/关注限定）或网络受限，请先点 Pixiv 登录后重试",
+            })
+
 
         # Instagram 帖子/Reels 链接：先 _ig_download（yt-dlp carousel 统一处理），
         # 失败（纯图片帖 yt-dlp 无视频格式）→ og:image 兜底（HTML 内嵌无登录直链，
@@ -4183,7 +4202,12 @@ def download_image(url):
         resp.raise_for_status()
 
         ct = resp.headers.get("content-type", "").lower()
+        if any(t in ct for t in ["text/html", "text/plain", "application/json", "application/xhtml"]):
+            # HTML/文本响应当图存是 bug（Tester 实机 UD_xxx.jpg 魔数 <!D）
+            return _safe_json({"success": False, "error": "该链接返回的是网页而非图片，无法直接下载"})
+
         ext = "jpg"
+
         for k in ["jpeg", "jpg", "png", "webp", "gif"]:
             if k in ct: ext = k; break
 
@@ -4192,6 +4216,14 @@ def download_image(url):
         with open(filepath, "wb") as f:
             for chunk in resp.iter_content(8192):
                 f.write(chunk)
+
+        with open(filepath, "rb") as f:
+            head = f.read(8)
+        ok_magic = (head[:2] == b"\xff\xd8" or head[:8] == b"\x89PNG\r\n\x1a\n"
+                    or head[:4] == b"RIFF" or head[:4] == b"GIF8" or head[4:8] == b"ftyp")
+        if not ok_magic:
+            os.remove(filepath)
+            return _safe_json({"success": False, "error": "下载内容不是有效图片，已取消保存"})
 
         size = os.path.getsize(filepath)
         if size < 1024:
