@@ -303,8 +303,16 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     val errMsg = result.optString("error", "未知错误")
                     addLog("✗ 分析失败: $errMsg")
-                    Toast.makeText(this@MainActivity, "识别失败，尝试提取网页图片...", Toast.LENGTH_SHORT).show()
-                    tryExtractImages(url)
+                    // P2②: 超时不再落 tryExtractImages 双吃第二个 25s——
+                    // 挂死场景下兜底同样挂死（P1-1 已同守护）且最坏 50s；
+                    // timeout=true 直接出错误文案收束
+                    if (result.optBoolean("timeout", false)) {
+                        addLog("✗ $errMsg（超时已跳过网页图片兜底）")
+                        Toast.makeText(this@MainActivity, errMsg, Toast.LENGTH_LONG).show()
+                    } else {
+                        Toast.makeText(this@MainActivity, "识别失败，尝试提取网页图片...", Toast.LENGTH_SHORT).show()
+                        tryExtractImages(url)
+                    }
                 }
             } catch (e: Exception) {
                 hideProgress()

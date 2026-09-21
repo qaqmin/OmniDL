@@ -18,18 +18,7 @@ object PythonBridge {
 
     private var initialized = false
 
-    // 识别超时守护（Tester 第4轮：模拟器网络异常时 Chaquopy callAttr 挂死 →
-    // 识别按钮无响应。识别走独立单线程 executor + Future 超时，挂死不占 UI 链路；
-    // 超时返回 error JSON，下一次调用换新线程）
-    @Volatile private var executorField: ExecutorService = Executors.newSingleThreadExecutor { r ->
-        Thread(r).apply { isDaemon = true; name = "py-analyze" }
-    }
-    // P2④: detect_platform 纯本地字符串匹配（无网络）——独立 executor，
-    // 不与 analyze 排队（挂死任务占死 analyze 池时 detect 仍即时返回）
-    @Volatile private var detectExecutorField: ExecutorService = Executors.newSingleThreadExecutor { r ->
-        Thread(r).apply { isDaemon = true; name = "py-detect" }
-    }
-    private const val ANALYZE_TIMEOUT_S = 25L
+    private fun getModule() = Python.getInstance().getModule("downloader")
 
     fun init(context: Context) {
         if (!initialized) {
@@ -40,47 +29,72 @@ object PythonBridge {
         }
     }
 
-    private fun getModule() = Python.getInstance().getModule("downloader")
+    /**
+     * 按池隔离的超时守护（P2③：executorPoisoned 全局单标志不区分池——
+     * detect 超时会 shutdownNow 掉健康 analyze 池，而 detect 池自身无重建路径。
+     * 封装 Guard：每个池独立 poisoned 标志 + 独立重建，互不影响）。
+     *
+     * 超时返回 error JSON 且带 "timeout": true（P2②：MainActivity 靠它跳过
+     * tryExtractImages 兜底，不再双吃第二个 25s）；挂死任务占死 single-thread
+     * 池 → 标毒重建（shutdownNow 中断，后续调用换新线程；挂死中的 Chaquopy
+     * 线程无法响应中断成为 daemon 泄漏线程，有界：每次超时+1，不阻进程退出）。
+     */
+    private class Guard(val poolName: String) {
+        @Volatile private var executor: ExecutorService = newPool()
+        @Volatile private var poisoned = false
 
-    /** 超时守护执行：fn 在守护线程跑，超时返回 error JSON（不挂 UI） */
-    @Volatile private var executorPoisoned = false
+        private fun newPool(): ExecutorService = Executors.newSingleThreadExecutor { r ->
+            Thread(r).apply { isDaemon = true; name = poolName }
+        }
 
-    /** 超时守护执行：fn 在守护线程跑，超时返回 error JSON（不挂 UI） */
-    private fun withTimeout(timeoutS: Long, fn: () -> String, executor: ExecutorService? = null): JSONObject {
-        return try {
-            val future = (executor ?: ensureExecutor()).submit<String> { fn() }
-            JSONObject(future.get(timeoutS, TimeUnit.SECONDS))
-        } catch (e: TimeoutException) {
-            // 挂死任务占死 single-thread executor → 标记重建（旧线程 shutdownNow 中断，后续调用换新线程）
-            // P2③: shutdownNow 只是中断，挂死中的 Chaquopy 调用线程无法响应中断 →
-            // 该线程成为泄漏的 daemon 线程（守护线程不阻止进程退出，泄漏有界：每次超时+1，重建后不再复用）
-            executorPoisoned = true
-            JSONObject("{\"success\": false, \"error\": \"识别超时（" + timeoutS + "s），请检查网络后重试\"}")
-        } catch (e: RejectedExecutionException) {
-            // P2②: 竞态窗口（上一调用刚标毒、本调用 ensureExecutor 前池已关闭）——
-            // 直接重建后同步重试一次，不再吞成「识别失败：未知」
+        private fun rebuild() {
             synchronized(this) {
-                executorField.shutdownNow()
-                executorField = Executors.newSingleThreadExecutor { r ->
-                    Thread(r).apply { isDaemon = true; name = "py-analyze" }
+                if (poisoned) {
+                    executor.shutdownNow()
+                    executor = newPool()
+                    poisoned = false
                 }
-                executorPoisoned = false
             }
-            try {
-                val future = executorField.submit<String> { fn() }
+        }
+
+        fun run(timeoutS: Long, fn: () -> String): JSONObject {
+            return try {
+                rebuild()
+                val future = executor.submit<String> { fn() }
                 JSONObject(future.get(timeoutS, TimeUnit.SECONDS))
-            } catch (te: TimeoutException) {
-                executorPoisoned = true
-                JSONObject("{\"success\": false, \"error\": \"识别超时（" + timeoutS + "s），请检查网络后重试\"}")
-            } catch (ex: Exception) {
-                JSONObject("{\"success\": false, \"error\": \"识别失败：" + jsonEscape(ex.message?.take(120) ?: "未知") + "\"}")
+            } catch (e: TimeoutException) {
+                poisoned = true
+                JSONObject("{\"success\": false, \"timeout\": true, \"error\": \"识别超时（" + timeoutS + "s），请检查网络后重试\"}")
+            } catch (e: RejectedExecutionException) {
+                // 竞态窗口（标毒与 rebuild 之间池已关闭）→ 重建后重试一次
+                synchronized(this) {
+                    executor.shutdownNow()
+                    executor = newPool()
+                    poisoned = false
+                }
+                try {
+                    val future = executor.submit<String> { fn() }
+                    JSONObject(future.get(timeoutS, TimeUnit.SECONDS))
+                } catch (te: TimeoutException) {
+                    poisoned = true
+                    JSONObject("{\"success\": false, \"timeout\": true, \"error\": \"识别超时（" + timeoutS + "s），请检查网络后重试\"}")
+                } catch (ex: Exception) {
+                    JSONObject("{\"success\": false, \"error\": \"识别失败：" + jsonEscape(ex.message?.take(120) ?: "未知") + "\"}")
+                }
+            } catch (e: Exception) {
+                // 消息经 jsonEscape，防字符串拼 JSON 产出非法 JSON 被解析时从本 catch 逃逸
+                JSONObject("{\"success\": false, \"error\": \"识别失败：" + jsonEscape(e.message?.take(120) ?: "未知") + "\"}")
             }
-        } catch (e: Exception) {
-            // P2①: 消息经 jsonEscape（引号/换行/反斜杠），防字符串拼 JSON 产出非法 JSON
-            // 被 org.json 解析时从本 catch 逃逸
-            JSONObject("{\"success\": false, \"error\": \"识别失败：" + jsonEscape(e.message?.take(120) ?: "未知") + "\"}")
         }
     }
+
+    // analyze/extract 共用识别池；detect 纯本地字符串匹配（无网络）独立池；
+    // download 用独立池 + 下载级超时（多图/ugoira 合法串行可达数分钟，25s 会误杀）
+    private val analyzeGuard = Guard("py-analyze")
+    private val detectGuard = Guard("py-detect")
+    private val downloadGuard = Guard("py-download")
+    private const val ANALYZE_TIMEOUT_S = 25L
+    private const val DOWNLOAD_TIMEOUT_S = 300L
 
     /** 最小 JSON 字符串转义（P2①：消息含引号/换行时防 JSONException） */
     private fun jsonEscape(s: String): String {
@@ -98,28 +112,12 @@ object PythonBridge {
         return sb.toString()
     }
 
-    /** 超时后重建 executor（旧线程已挂死，新调用走新线程） */
-    private fun ensureExecutor(): ExecutorService {
-        if (executorPoisoned) {
-            synchronized(this) {
-                if (executorPoisoned) {
-                    executorField.shutdownNow()
-                    executorField = Executors.newSingleThreadExecutor { r ->
-                        Thread(r).apply { isDaemon = true; name = "py-analyze" }
-                    }
-                    executorPoisoned = false
-                }
-            }
-        }
-        return executorField
-    }
-
     /**
      * 分析 URL 获取视频信息（带超时守护）
      */
     fun analyzeUrl(url: String): JSONObject {
         init(MyApp.instance)
-        return withTimeout(ANALYZE_TIMEOUT_S, fn = { getModule().callAttr("analyze_url", url).toString() })
+        return analyzeGuard.run(ANALYZE_TIMEOUT_S) { getModule().callAttr("analyze_url", url).toString() }
     }
 
     /**
@@ -141,28 +139,30 @@ object PythonBridge {
     }
 
     /**
-     * 下载单张图片
+     * 下载单张图片（带 300s 下载级守护——P1：裸 callAttr 挂死则 coroutine 不
+     * resume，MainActivity 的 isDownloading=false 在 finally 永不执行，入口全
+     * 锁死只能重启。用 DOWNLOAD_TIMEOUT_S 而非 25s：多图/ugoira 合法串行可达
+     * 数分钟，识别级超时会误杀）。
      */
     fun downloadImage(url: String): JSONObject {
         init(MyApp.instance)
-        val result = getModule().callAttr("download_image", url).toString()
-        return JSONObject(result)
+        return downloadGuard.run(DOWNLOAD_TIMEOUT_S) { getModule().callAttr("download_image", url).toString() }
     }
 
     /**
-     * 从网页提取图片列表（带超时守护——P1-1：若挂死是运行时级，
+     * 从网页提取图片列表（带超时守护——若挂死是运行时级，
      * analyze 超时后兜底路径同样会挂死，必须同守护）
      */
     fun extractImages(url: String): JSONObject {
         init(MyApp.instance)
-        return withTimeout(ANALYZE_TIMEOUT_S, fn = { getModule().callAttr("extract_images_from_page", url).toString() })
+        return analyzeGuard.run(ANALYZE_TIMEOUT_S) { getModule().callAttr("extract_images_from_page", url).toString() }
     }
 
     /**
-     * 检测平台和 URL 类型（带超时守护）
+     * 检测平台和 URL 类型（带超时守护，独立 detect 池）
      */
     fun detectPlatform(url: String): JSONObject {
         init(MyApp.instance)
-        return withTimeout(ANALYZE_TIMEOUT_S, { getModule().callAttr("detect_platform", url).toString() }, detectExecutorField)
+        return detectGuard.run(ANALYZE_TIMEOUT_S) { getModule().callAttr("detect_platform", url).toString() }
     }
 }
