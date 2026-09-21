@@ -47,7 +47,11 @@ def _fix_proxy():
         print("[proxy] emulator -> PC 10.0.2.2:6789 enabled", flush=True)
     except Exception:
         pass  # PC/真机环境无此网关或代理不可用，直连
-_fix_proxy()
+# 守护线程执行模块级代理探测（Tester 第4轮：模拟器网络异常时探测阻塞可拖死
+# Chaquopy 模块导入 → 识别按钮无响应；daemon 线程跑探测不阻塞导入主链路）
+import threading as _threading
+_t = _threading.Thread(target=_fix_proxy, daemon=True)
+_t.start()
 
 # ========== Cookies (通过 Kotlin 桥接，主线程安全) ==========
 
