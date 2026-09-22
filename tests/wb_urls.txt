@@ -1,0 +1,5 @@
+# 每行一个链接，# 开头是注释。覆盖设计 §8.1 形态：图文 9 图 / 单图 / 视频 / 混合 / 长文 / 短链 / bid / 直链 / 已删除帖
+# 实测真值样例（design_weibo.md §3.4：bid RiqoY4sQ5 ↔ mid 5343913961064173；9 图帖 I8Cbz76ZA）
+https://m.weibo.cn/detail/5343913961064173
+https://weibo.com/2803301701/RiqoY4sQ5
+https://m.weibo.cn/detail/4420534131695178

@@ -1583,6 +1583,21 @@ def normalize_url(url):
             return f"https://www.pixiv.net/artworks/{iid}"
         return url   # 主页/搜索/tag 等透传
 
+    # 微博：去 tracking 参数（refer_flag/wm/from/s_trans 等），status/detail 形态归一。
+    # t.cn 短链需网络 302 展开，normalize_url 是纯函数不发请求 → 透传，
+    # 由管线内 _wb_extract_id/_wb_expand_short 处理（同西瓜/抖音短链设计）。
+    if "weibo.com" in netloc or "weibo.cn" in netloc:
+        # ① m.weibo.cn/status/{wid}、/detail/{wid} → 规范形态（wid 直取）
+        m = re.search(r'm\.weibo\.cn/(?:status|detail)/(\d{10,})', url)
+        if m:
+            return f"https://m.weibo.cn/detail/{m.group(1)}"
+        # ② weibo.com|weibo.cn/{uid}/{bid或mid} → 原样保留 + 去 tracking 参数
+        #   （bid 由管线内 _wb_bid2mid 转换；weibo.cn/{uid}/{bid} 同形）
+        if re.search(r'(?:weibo\.com|weibo\.cn)/\d{5,20}/[0-9A-Za-z]{9,20}', url):
+            return url.split("?")[0]
+        # ③ 其他微博形态（主页/话题/搜索等）透传
+        return url
+
     return url
 
 
@@ -3048,6 +3063,481 @@ def _px_download(url, dl_dir, progress_callback=None, base_opts=None):
         return None
 
 
+# ========== 微博专属管线 ==========
+# 接口选型（docs/design_weibo.md §1）：A 线主路径 m.weibo.cn/statuses/show?id={wid}，
+# 零 cookie 可得完整 mblog（图文 + 视频直链）；weibo.com PC ajax 被 Sina Visitor
+# System 统一拦截（无 cookie 返 HTML、无 Referer 403）、container/getIndex 实测
+# 432 风控，均不作主路径。
+# 第一大坑（同 i.pximg.net）：sinaimg.cn 与 weibocdn.com 强校验 Referer，
+# 无 Referer 一律 403 → 全链路（图片 + 视频 + 直链）必须带 Referer: https://m.weibo.cn/。
+# 原图规则（设计 §3.1 实测）：pics[].large.url 的 size 段是 mw2000（≈2000px 压缩档，
+# 1.12MB），改写为 large 得真原图（3.64MB；large 与 original 字节等价，取 large 规范值）。
+# 视频：page_info.urls 清晰度实测序 mp4_720p_mp4 > mp4_hd_mp4 > mp4_ld_mp4 >
+# media_info.stream_url_hd > stream_url；直链带 Expires 签名 → 即取即下，不缓存不复用。
+# 风控收紧（对齐 IG/Pixiv 已落地策略）：主路径只打 1 次 show（+ 必要时 1 次 extend），
+# 多图逐张 sleep(0.5)，失败即 return None / error JSON，不做外层轮询重试。
+
+_WB_UA_API = ("Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) "
+              "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1")
+_WB_UA_DESKTOP = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                  "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
+_WB_REFERER = "https://m.weibo.cn/"
+
+# 微博最近一次失败原因（供 _wb_download / download_image 分流组用户友好文案；
+# 写读同源、成功清零，对齐 Pixiv _px_last_error 范式）
+_wb_last_error = ""
+
+
+def _wb_log(msg):
+    try:
+        print(f"[weibo] {msg}", flush=True)
+    except Exception:
+        pass
+
+
+_WB_ALPHA = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+
+def _wb_bid2mid(bid):
+    """weibo.com/{uid}/{bid} 的 base62 短 ID → 十进制 mid。
+    算法（设计 §3.4 实测双向验证）：从右往左每 4 字符一组（非整串 base62），
+    4 字符组结果左补零到 7 位。实测真值："RiqoY4sQ5" → "5343913961064173"。"""
+    out, i = "", len(bid)
+    while i > 0:
+        seg = bid[max(0, i - 4): i]
+        n = 0
+        for c in seg:
+            n = n * 62 + _WB_ALPHA.index(c)
+        out = (str(n).zfill(7) if len(seg) == 4 else str(n)) + out
+        i -= 4
+    return out
+
+
+def _wb_mid2bid(mid):
+    """_wb_bid2mid 的逆变换：mid 从右往左每 7 位十进制一组，逐组转 base62，
+    7 位组左补零到 4 字符。实测真值："5343913961064173" → "RiqoY4sQ5"。"""
+    out, i = "", len(str(mid))
+    m = str(mid)
+    while i > 0:
+        seg = m[max(0, i - 7): i]
+        n, s = int(seg), ""
+        while n > 0:
+            s = _WB_ALPHA[n % 62] + s
+            n //= 62
+        out = (s.zfill(4) if len(seg) == 7 else s) + out
+        i -= 7
+    return out
+
+
+def _wb_expand_short(url, max_hops=2):
+    """t.cn 短链逐跳 302 展开（纯 302、无登录/无风控，设计 §3.4）；
+    最多 max_hops 跳，失败原样返回。"""
+    import requests as _req
+    cur = url
+    try:
+        for _ in range(max_hops):
+            r = _req.get(cur, headers={"User-Agent": _WB_UA_DESKTOP},
+                         allow_redirects=False, stream=True, timeout=15)
+            loc = r.headers.get("Location")
+            r.close()
+            if not loc or r.status_code not in (301, 302, 303, 307, 308):
+                break
+            cur = loc if loc.startswith("http") else f"https://{urlparse(cur).netloc}{loc}"
+    except Exception as e:
+        _wb_log(f"shortlink resolve failed: {type(e).__name__}: {str(e)[:120]}")
+    return cur
+
+
+def _wb_extract_id(url):
+    """微博单帖 URL → wid（mid/bid 统一归一为十进制 mid 串）；否则 None。
+
+    覆盖形态（设计 §3.4）：m.weibo.cn/status|detail/{mid}、weibo.com|weibo.cn/{uid}/{bid或mid}、
+    t.cn/{code}（302 展开后递归判定）。bid 段限 9-20 字符（真实 bid 均为 9-10 位，
+    排除 /{uid}/profile、/home 等子页路径误判）；用户主页/话题/搜索等非单帖形态 → None。"""
+    low = (url or "").lower()
+    m = re.search(r'm\.weibo\.cn/(?:status|detail)/(\d{10,})', url)
+    if m:
+        return m.group(1)
+    m = re.search(r'(?:weibo\.com|weibo\.cn)/(\d{5,20})/([0-9A-Za-z]{9,20})', url)
+    if m:
+        tail = m.group(2)
+        if tail.isdigit():
+            return tail
+        try:
+            return _wb_bid2mid(tail)
+        except Exception:
+            return None
+    if "t.cn/" in low:
+        target = _wb_expand_short(url)
+        if target and target != url:
+            return _wb_extract_id(target)
+    return None
+
+
+def _wb_orig_url(pic):
+    """pics[i] → 真原图 URL：large.url 的 size 段改写为 large（host/pid/扩展名不变，
+    设计 §3.1；gif 帖 pid 尾即 .gif，替换后扩展名不变）。幂等：已是 large 原样返回；
+    结构异常返回 None。"""
+    if not isinstance(pic, dict):
+        return None
+    u = ((pic.get("large") or {}).get("url")) or pic.get("url") or ""
+    if not u:
+        return None
+    m = re.search(r"(sinaimg\.cn/)([a-z0-9]+)(/)", u, re.IGNORECASE)
+    if m:
+        return u[:m.start(2)] + "large" + u[m.end(2):]
+    return u
+
+
+def _wb_cookie_header():
+    """微博登录 cookie（WebView 登录入口捕获，SUB/SUBP 等）。
+    三域 fallback：weibo.com → m.weibo.cn → weibo.cn（设计 §6.4/R13）。"""
+    for dom in ("weibo.com", "m.weibo.cn", "weibo.cn"):
+        ck = _get_cookies(dom)
+        if ck:
+            return ck
+    return ""
+
+
+def _wb_visitor_cookies():
+    """访客 cookie 链（B 线/可选加固，设计 §5 已实测通）：genvisitor → incarnate
+    换 SUB/SUBP/SVB/SRT/SRF。主路径零 cookie 可用，仅 R1 高频 432 时的加固备案。"""
+    import requests as _req
+    try:
+        r = _req.post(
+            "https://passport.weibo.com/visitor/genvisitor",
+            data={"cb": "gen_callback",
+                  "fp": '{"os":"1","browser":"chrome","fonts":"[]","screenInfo":"1920*1080*24"}'},
+            headers={"User-Agent": _WB_UA_DESKTOP, "Referer": "https://weibo.com/"},
+            timeout=15)
+        tid = (r.json().get("data") or {}).get("tid")
+        if not tid:
+            _wb_log("visitor: genvisitor no tid")
+            return ""
+        r2 = _req.get(
+            "https://weibo.com/guest/visitor?a=incarnate",
+            params={"t": tid, "w": "2", "c": "100", "gc": "",
+                    "cb": "cross_domain", "from": "weibo", "_rand": "0.1"},
+            headers={"User-Agent": _WB_UA_DESKTOP, "Referer": "https://weibo.com/"},
+            timeout=15)
+        pairs = re.findall(r'"(SUB|SUBP|SVB|SRT|SRF)"\s*:\s*"([^"]*)"', r2.text)
+        ck = "; ".join(f"{k}={v}" for k, v in pairs if v)
+        _wb_log(f"visitor cookies: {len(pairs)} item(s)")
+        return ck
+    except Exception as e:
+        _wb_log(f"visitor cookies failed: {type(e).__name__}: {str(e)[:120]}")
+        return ""
+
+
+def _wb_api_show(wid):
+    """A 线主路径：GET m.weibo.cn/statuses/show?id={wid} → data.mblog dict。
+    头 = 移动 UA + Referer + X-Requested-With + MWeibo-Pwa（设计 §5）。
+    响应不以 { 开头 = Visitor System HTML 拦截（200 假成功陷阱，R5）→ 判失败。
+    ok!=1 按errno/文案分类写 _wb_last_error；成功清零并返回 data。"""
+    global _wb_last_error
+    import requests as _req
+    headers = {
+        "User-Agent": _WB_UA_API,
+        "Referer": _WB_REFERER,
+        "X-Requested-With": "XMLHttpRequest",
+        "MWeibo-Pwa": "1",
+    }
+    ck = _wb_cookie_header()  # 登录用户加固（降低 432 概率）；访客为空不影响主路径
+    if ck:
+        headers["Cookie"] = ck
+    try:
+        r = _req.get(f"https://m.weibo.cn/statuses/show?id={wid}", headers=headers, timeout=20)
+    except Exception as e:
+        _wb_last_error = f"网络请求失败：{type(e).__name__}"
+        _wb_log(f"show {wid} exception: {type(e).__name__}")
+        return None
+    if r.status_code != 200:
+        if r.status_code == 432:
+            _wb_last_error = "432 微博风控拦截（请求过于频繁），请稍后再试"
+        else:
+            _wb_last_error = f"HTTP {r.status_code}（微博接口请求失败）"
+        _wb_log(f"show {wid} -> {r.status_code}")
+        return None
+    text = r.text.lstrip()
+    if not text.startswith("{"):
+        _wb_last_error = "微博返回了网页而非数据（访客校验拦截），请稍后再试"
+        _wb_log(f"show {wid}: non-JSON body ({len(text)}B)")
+        return None
+    try:
+        data = r.json()
+    except Exception:
+        _wb_last_error = "微博接口返回无法解析的数据"
+        return None
+    if data.get("ok") != 1:
+        errno = data.get("errno")
+        msg = str(data.get("msg") or "")
+        low = msg.lower()
+        if "频繁" in msg or "fast" in low or "frequent" in low:
+            _wb_last_error = "微博接口限流，请稍后再试"
+        elif any(k in msg for k in ("不存在", "已删除", "已取消")):
+            _wb_last_error = "微博不存在或已删除"
+        else:
+            _wb_last_error = f"微博接口返回错误（errno={errno}）：{msg[:120]}" if msg else \
+                f"微博接口返回错误（errno={errno}）"
+        _wb_log(f"show {wid}: ok!=1 errno={errno} msg={msg[:80]}")
+        return None
+    _wb_last_error = ""  # 成功即清零
+    return data.get("data") or {}
+
+
+def _wb_api_longtext(wid):
+    """长文正文：/statuses/extend?id={wid} → data.longTextContent（HTML，仅文案用途）。
+    失败/未命中返回空串（不影响产物管线）。"""
+    import requests as _req
+    headers = {
+        "User-Agent": _WB_UA_API,
+        "Referer": _WB_REFERER,
+        "X-Requested-With": "XMLHttpRequest",
+        "MWeibo-Pwa": "1",
+    }
+    try:
+        r = _req.get(f"https://m.weibo.cn/statuses/extend?id={wid}", headers=headers, timeout=20)
+        if r.status_code != 200:
+            _wb_log(f"extend {wid} -> {r.status_code}")
+            return ""
+        data = r.json()
+        if data.get("ok") == 1:
+            return (data.get("data") or {}).get("longTextContent") or ""
+    except Exception as e:
+        _wb_log(f"extend failed: {type(e).__name__}")
+    return ""
+
+
+def _wb_fetch_bytes(url, referer=_WB_REFERER):
+    """带 Referer 的二进制下载 + 魔数校验（JPEG/PNG/GIF/WEBP/MP4 ftyp）+ 大小下限，
+    防 Visitor System/风控 HTML 假产物（200 + HTML 陷阱，R5）。
+    sinaimg.cn 与 weibocdn.com 无 Referer 一律 403（实测矩阵 §3.3）。
+    失败写 _wb_last_error 并返回 None。视频大文件请走 _requests_download_retry 流式
+    （心跳防看门狗误杀），本函数面向图片/直链小文件。"""
+    global _wb_last_error
+    import requests as _req
+    headers = {"User-Agent": _WB_UA_DESKTOP, "Referer": referer}
+    try:
+        r = _req.get(url, headers=headers, timeout=60)
+    except Exception as e:
+        _wb_last_error = f"网络请求失败：{type(e).__name__}"
+        _wb_log(f"fetch {url[:80]} exception: {type(e).__name__}")
+        return None
+    if r.status_code != 200:
+        if r.status_code == 403:
+            _wb_last_error = "403 防盗链校验失败（Referer 缺失或链接过期）"
+        elif r.status_code == 432:
+            _wb_last_error = "432 微博风控拦截，请稍后再试"
+        else:
+            _wb_last_error = f"HTTP {r.status_code}（下载失败）"
+        _wb_log(f"fetch {url[:80]} -> {r.status_code}")
+        return None
+    data = r.content
+    ok = (data[:2] == b"\xff\xd8" or data[:8] == b"\x89PNG\r\n\x1a\n"
+          or data[:4] == b"GIF8" or data[:4] == b"RIFF"
+          or data[4:8] == b"ftyp")
+    if not ok or len(data) < 1024:
+        _wb_last_error = "响应内容不是有效图片/视频数据"
+        _wb_log(f"bad magic/size: {data[:8]!r}")
+        return None
+    _wb_last_error = ""  # 成功即清零
+    return data
+
+
+def _wb_pick_video_url(page_info):
+    """视频直链选取：清晰度实测序 mp4_720p_mp4 > mp4_hd_mp4 > mp4_ld_mp4 >
+    media_info.stream_url_hd > stream_url（设计 §3.2）。无直链/游客受限帖 → None。"""
+    if not page_info:
+        return None
+    urls = page_info.get("urls") or {}
+    for k in ("mp4_720p_mp4", "mp4_hd_mp4", "mp4_ld_mp4"):
+        u = urls.get(k)
+        if u:
+            return u
+    mi = page_info.get("media_info") or {}
+    return mi.get("stream_url_hd") or mi.get("stream_url") or None
+
+
+def _wb_download(url, dl_dir, progress_callback=None, base_opts=None):
+    """微博主入口（设计 §4.1 数据流）：wid 解析（t.cn 短链在 _wb_extract_id 内 302
+    展开）→ /statuses/show API → 图片/视频/混合分流 → _safe_json 契约。
+
+    - sinaimg.cn / weibocdn.com 直链（无 wid）：带 Referer 直接落盘（防 403 防盗链）。
+    - 图片：pics[] → _wb_orig_url size 段改写 large → _wb_fetch_bytes →
+      UD_wb_{wid}_p{i}.{ext}；魔数校验；逐张 progress("saved …")；sleep(0.5)。
+    - 视频：_wb_pick_video_url → _requests_download_retry 流式（带 Referer + 心跳，
+      直链带 Expires 签名即取即下，R8）→ UD_wb_{wid}.mp4；落盘后验 ftyp 魔数。
+    - 混合帖：图片与视频都下，产物合并 files[]。
+    - 失败（接口失败/无产物/直链失败）：返回 success=false 的 error JSON（短路，
+      不透传通用提取器）；非单帖形态返回 None 交上层降级链。
+    """
+    global _wb_last_error
+    import time as _time
+
+    _wb_log(f"enter: url={url[:80]}")
+    wid = _wb_extract_id(url)
+    if not wid and "t.cn/" in url.lower():
+        # t.cn 展开后落点非单帖形态（R12：短链可能复用成非微博落地页）→ 不硬下
+        return _safe_json({"success": False, "error": "微博短链落点不是可下载的单帖内容"})
+    if not wid:
+        if "sinaimg.cn" in url or "weibocdn.com" in url:
+            data = _wb_fetch_bytes(url)
+            if not data:
+                return _safe_json({
+                    "success": False,
+                    "error": "微博直链下载失败：" + (_wb_last_error or "防盗链校验失败"),
+                })
+            ext = "jpg"
+            if data[:8] == b"\x89PNG\r\n\x1a\n":
+                ext = "png"
+            elif data[:4] == b"GIF8":
+                ext = "gif"
+            elif data[:4] == b"RIFF":
+                ext = "webp"
+            elif data[4:8] == b"ftyp":
+                ext = "mp4"
+            base = url.rstrip("/").split("/")[-1].split("?")[0] or "wb"
+            # URL 末段自带扩展名时剥离，防与魔数推导 ext 拼成 .jpg.jpg 双扩展名
+            base = re.sub(r"\.(jpg|jpeg|png|gif|webp|mp4)$", "", base, flags=re.IGNORECASE) or "wb"
+            fp = os.path.join(dl_dir, f"UD_wb_{base}.{ext}")
+            with open(fp, "wb") as fh:
+                fh.write(data)
+            _wb_log(f"direct: {os.path.basename(fp)} {len(data)}B")
+            return _safe_json({
+                "success": True,
+                "files": [fp],
+                "filename": os.path.basename(fp),
+                "path": fp,
+                "needs_remux": False,
+                "size_mb": round(len(data) / (1024 * 1024), 2),
+                "platform": "weibo",
+                "title": os.path.basename(fp),
+            })
+        _wb_log("weibo id not found")
+        return None
+
+    try:
+        mblog = _wb_api_show(wid)
+        if not mblog:
+            _wb_log(f"show failed: {_wb_last_error[:60]}")
+            return _safe_json({
+                "success": False,
+                "error": "微博获取失败：" + (_wb_last_error or "微博可能已删除或网络受限"),
+            })
+
+        # 转发帖：正文是转发语、媒体在被转发微博里 → 取 retweeted_status 的媒体
+        retweeted = mblog.get("retweeted_status")
+        if isinstance(retweeted, dict) and (retweeted.get("pics") or retweeted.get("page_info")):
+            mblog = retweeted
+
+        text = re.sub(r"<[^>]+>", "", str(mblog.get("text") or "")).strip()
+        title = (text.splitlines()[0] if text else "")[:80] or f"wb_{wid}"
+        _wb_log(f"wid {wid}: pic_num={mblog.get('pic_num')} has_video={bool(_wb_pick_video_url(mblog.get('page_info')))}")
+
+        files = []
+        total = 0
+
+        # ① 图片：pics[] → size 段改写 large → 逐张（单图/多图/混合帖图片部分）
+        pics = mblog.get("pics") or []
+        for i, pic in enumerate(pics):
+            u = _wb_orig_url(pic)
+            if not u:
+                _wb_log(f"pic {i}: no url, skip")
+                continue
+            data = _wb_fetch_bytes(u)
+            if not data:
+                _wb_log(f"pic {i} download failed: {_wb_last_error[:60]}")
+                continue
+            ext = "jpg"
+            if data[:8] == b"\x89PNG\r\n\x1a\n":
+                ext = "png"
+            elif data[:4] == b"GIF8":
+                ext = "gif"
+            elif data[:4] == b"RIFF":
+                ext = "webp"
+            fp = os.path.join(dl_dir, f"UD_wb_{wid}_p{i}.{ext}")
+            with open(fp, "wb") as fh:
+                fh.write(data)
+            files.append(fp)
+            total += len(data)
+            _wb_log(f"pic {i}: {len(data)}B ({ext})")
+            if progress_callback is not None:
+                try:
+                    progress_callback(int(100 * (i + 1) / max(1, len(pics))),
+                                      "saved " + os.path.basename(fp))
+                except Exception:
+                    pass
+            if i < len(pics) - 1:
+                _time.sleep(0.5)  # 风控收紧：逐张 0.5s 间隔
+
+        # ② 视频：清晰度选取 → 流式直下（心跳防看门狗误杀；Expires 签名即取即下 R8）
+        video_url = _wb_pick_video_url(mblog.get("page_info"))
+        if video_url:
+            vpath = os.path.join(dl_dir, f"UD_wb_{wid}.mp4")
+
+            def _vcb(done, tot):
+                if progress_callback is not None and tot:
+                    try:
+                        progress_callback(min(99, int(100 * done / tot)), "下载中")
+                    except Exception:
+                        pass
+
+            if _requests_download_retry(
+                    video_url, vpath,
+                    {"User-Agent": _WB_UA_DESKTOP, "Referer": _WB_REFERER},
+                    progress_cb=_vcb):
+                with open(vpath, "rb") as fh:
+                    head = fh.read(12)
+                vsize = os.path.getsize(vpath)
+                if head[4:8] != b"ftyp" or vsize < 100 * 1024:
+                    _wb_log(f"video bad magic/size: {head[:8]!r} {vsize}B")
+                    try:
+                        os.remove(vpath)
+                    except Exception:
+                        pass
+                    _wb_last_error = "视频响应不是有效 MP4 数据"
+                else:
+                    files.append(vpath)
+                    total += vsize
+                    _wb_log(f"video: {vsize}B")
+                    if progress_callback is not None:
+                        try:
+                            progress_callback(100, "saved " + os.path.basename(vpath))
+                        except Exception:
+                            pass
+            else:
+                _wb_log("video download failed (3 tries)")
+                _wb_last_error = _wb_last_error or "视频下载失败（网络重试耗尽）"
+
+        # ③ 长文补充：isLongText → /statuses/extend（仅文案，不参与落盘，R11）
+        if mblog.get("isLongText"):
+            long_html = _wb_api_longtext(wid)
+            if long_html:
+                long_text = re.sub(r"<[^>]+>", "", long_html).strip()
+                if long_text:
+                    title = long_text.splitlines()[0][:80]
+
+        if not files:
+            _wb_log("no output file")
+            err = _wb_last_error or "微博无可下载的图片/视频（游客受限或内容为外链）"
+            return _safe_json({"success": False, "error": "微博下载失败：" + err})
+
+        _wb_log(f"done: {len(files)} file(s)")
+        return _safe_json({
+            "success": True,
+            "files": files,
+            "filename": f"wb_{wid} ({len(files)}文件)" if len(files) > 1 else os.path.basename(files[0]),
+            "path": files[0],
+            "needs_remux": False,
+            "size_mb": round(total / (1024 * 1024), 2),
+            "platform": "weibo",
+            "title": title,
+        })
+    except Exception as e:
+        _wb_log(f"failed: {type(e).__name__}: {str(e)[:160]}")
+        return None
+
+
 def _tiktok_download(url, dl_dir, progress_callback=None, base_opts=None):
     """
     TikTok 专管线（纯 Python 自研，PC + 模拟器双验证）：
@@ -3285,6 +3775,36 @@ def analyze_url(url):
                     "duration": 0, "uploader": "", "thumbnail": "",
                     "formats_count": 1, "ext": ext,
                 })
+
+        # 微博特殊处理：识别阶段不跑 yt-dlp/不调微博 API（WeiboIE 访客高频失败 →
+        # btnDownload 永不 enable → 下载阶段专管线死锁不可达）。识别只确认链接形态
+        # 即放行，真实解析留给下载阶段 _wb_download。与 YouTube/Instagram 同款范式。
+        if "weibo.com" in domain or "weibo.cn" in domain:
+            wid = _wb_extract_id(url)  # 可能触发 1 次 t.cn 302 展开（纯 302，无风控）
+            if wid:
+                return _safe_json({
+                    "success": True, "title": f"wb_{wid}"[:200],
+                    "duration": 0, "uploader": "", "thumbnail": "",
+                    "formats_count": 1, "ext": "mp4",
+                })
+            # 非单帖形态（用户主页/话题/搜索）fall through yt-dlp → 失败由上层友好提示
+        # sinaimg.cn / weibocdn.com 直链：图片/视频直链形态即放行（下载走
+        # _wb_download 直链分支带 Referer，防 403 防盗链）
+        if "sinaimg.cn" in domain or "weibocdn.com" in domain:
+            last_seg = url.rstrip("/").split("/")[-1].split("?")[0]
+            low_seg = last_seg.lower()
+            ext = "jpg"
+            if low_seg.endswith(".png"):
+                ext = "png"
+            elif low_seg.endswith(".gif"):
+                ext = "gif"
+            elif low_seg.endswith(".mp4"):
+                ext = "mp4"
+            return _safe_json({
+                "success": True, "title": f"wb_{last_seg}"[:200],
+                "duration": 0, "uploader": "", "thumbnail": "",
+                "formats_count": 1, "ext": ext,
+            })
 
 
         # 抖音/西瓜特殊处理：识别阶段不跑 yt-dlp（DouyinIE/IxiguaIE 强依赖 fresh
@@ -3549,6 +4069,26 @@ def download_video(url, progress_callback=None):
             if px_raw:
                 return px_raw
             # None：降级通用 yt-dlp（公开作品兜底）
+            if has_ff:
+                opts["format"] = "best[ext=mp4]/best"
+            else:
+                return _two_pass_streams(
+                    url, dl_dir,
+                    "bestvideo[vcodec^=avc1][ext=mp4]/bestvideo[vcodec^=avc1]/bestvideo[ext=mp4]/bestvideo",
+                    "bestaudio[ext=m4a]/bestaudio",
+                    opts, progress_callback)
+
+        elif ("weibo.com" in domain or "weibo.cn" in domain or "t.cn" in domain
+              or "sinaimg.cn" in domain or "weibocdn.com" in domain):
+            # 微博专管线（A 线 m.weibo.cn/statuses/show 零 cookie，设计 §1/§5）：
+            # 图片/视频/混合统一处理，全链路 Referer 防 sinaimg/weibocdn 403（§3.3）。
+            # sinaimg/weibocdn 需入条件：.mp4 直链 is_image=False 走本函数，
+            # _wb_download 直链分支带 Referer 下载（通用 yt-dlp 无 Referer 必 403）。
+            # success=false 的 error JSON 直接收下短路（微博不存在/风控限流，降级必失败
+            # 还慢，P2-2 同 Pixiv 范式）；None（非单帖形态）→ 降级通用 yt-dlp。
+            wb_raw = _wb_download(url, dl_dir, progress_callback, opts)
+            if wb_raw:
+                return wb_raw
             if has_ff:
                 opts["format"] = "best[ext=mp4]/best"
             else:
@@ -4183,6 +4723,22 @@ def download_image(url, progress_callback=None):
                 "error": "Pixiv 下载失败：" + (_px_last_error or "作品可能需要登录（R-18/关注限定）或网络受限") + "，请先点 Pixiv 登录后重试",
             })
 
+        # 微博：status 页 + sinaimg/weibocdn 直链统一走 _wb_download（图文多图逐张
+        # _wb_orig_url 原图改写 + 视频直链带 Referer；status 页 HTML 是 JS 壳）。
+        if ("weibo.com" in url or "weibo.cn" in url or "sinaimg.cn" in url
+                or "weibocdn.com" in url):
+            wb = _wb_download(url, dl_dir, progress_callback)
+            if wb:
+                return wb
+            # 短路：不透传通用图片提取器——m.weibo.cn/detail 服务端不渲染（JS 壳，
+            # 无 render_data），extract_images_from_page 会把 HTML/无效 og:image 存成
+            # 假图（Pixiv 教训同型）；直链无 Referer 通用路径必 403（§9.1）。
+            _wb_log("download_image: _wb_download failed, stop fallback")
+            return _safe_json({
+                "success": False,
+                "error": "微博下载失败：" + (_wb_last_error or "内容可能已删除或网络受限"),
+            })
+
 
         # Instagram 帖子/Reels 链接：先 _ig_download（yt-dlp carousel 统一处理），
         # 失败（纯图片帖 yt-dlp 无视频格式）→ og:image 兜底（HTML 内嵌无登录直链，
@@ -4330,7 +4886,7 @@ def detect_platform(url):
         "x": ["x.com", "twitter.com", "t.co"],
         "kuaishou": ["kuaishou.com"],
         "xiaohongshu": ["xiaohongshu.com", "xhslink.com", "xhslink.cn"],
-        "weibo": ["weibo.com", "weibo.cn"],
+        "weibo": ["weibo.com", "weibo.cn", "t.cn", "sinaimg.cn", "weibocdn.com", "sina.cn"],
         "twitter": ["twitter.com", "x.com"],
         "instagram": ["instagram.com"],
         "pixiv": ["pixiv.net", "pximg.net", "pixiv.me"],
@@ -4358,6 +4914,17 @@ def detect_platform(url):
         if _px_extract_id(url):
             return _safe_json({"platform": "pixiv", "is_image": True})
         return _safe_json({"platform": "pixiv", "is_image": is_image_url(url)})
+    # 微博：status 页 URL 非图片直链但内容多为图文/视频 → is_image=True 让前端走
+    # download_image，再由其分流进 _wb_download（与 Instagram / Pixiv 同款）。
+    if "weibo.com" in url_lower or "weibo.cn" in url_lower:
+        if _wb_extract_id(url):
+            return _safe_json({"platform": "weibo", "is_image": True})
+        return _safe_json({"platform": "weibo", "is_image": is_image_url(url)})
+    # sinaimg.cn / weibocdn.com 直链：独立域名（不含 "weibo.com" 子串，必须单独
+    # 列出，同 pximg.net 坑），直链形态即放行（下载走 _wb_download 直链分支带
+    # Referer，防 403）
+    if "sinaimg.cn" in url_lower or "weibocdn.com" in url_lower:
+        return _safe_json({"platform": "weibo", "is_image": is_image_url(url)})
     for platform, domains in platforms.items():
         for domain in domains:
             if domain in url_lower:

@@ -1,0 +1,283 @@
+# -*- coding: utf-8 -*-
+"""微博管线纯函数单测（无网络依赖，参照 Pixiv test_px_unit 风格）"""
+import sys, os, json, types, tempfile, shutil
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'standalone-android', 'app', 'src', 'main', 'python'))
+import downloader
+
+WID = "5343913961064173"   # 视频帖实测真值（设计 §3.4）
+BID = "RiqoY4sQ5"
+WID2 = "4420534131695178"  # 9 图帖实测真值
+BID2 = "I8Cbz76ZA"
+
+
+def test_bid2mid():
+    # 实测真值（双向验证依据：API 同响应内 data.bid 与 data.id 同帖）
+    assert downloader._wb_bid2mid(BID) == WID, downloader._wb_bid2mid(BID)
+    assert downloader._wb_bid2mid(BID2) == WID2, downloader._wb_bid2mid(BID2)
+    # 纯数字 tail 直取
+    assert downloader._wb_extract_id(f"https://weibo.com/2803301701/{WID}") == WID
+    print("bid2mid OK")
+
+
+def test_mid2bid_roundtrip():
+    assert downloader._wb_mid2bid(WID) == BID, downloader._wb_mid2bid(WID)
+    assert downloader._wb_mid2bid(WID2) == BID2
+    # 回环不变式（设计 §8.2 规定方向）：mid → bid → mid 恒等
+    # （bid → mid → bid 不保证：任意 9 位 bid 的 4 字符组值可溢出 7 位十进制
+    #   （62⁴ > 10⁷），真实 bid 不受影响；mid 的 zfill 保证组宽恒 ≤7 位）
+    for mid in (WID, WID2, "5343913961064173", "4420534131695178",
+                "4000000000000000", "1234567890123456", "9999999999999999"):
+        assert downloader._wb_bid2mid(downloader._wb_mid2bid(mid)) == mid, mid
+    # 7/8/9 位 bid 边界：bid2mid 不抛异常且输出纯数字
+    for bid in ("aaaaaaa", "aaaaaaaa", "aaaaaaaaa"):
+        out = downloader._wb_bid2mid(bid)
+        assert out.isdigit(), (bid, out)
+    print("mid2bid roundtrip OK")
+
+
+def test_extract_id_forms():
+    # 五形态 → 同一 wid
+    assert downloader._wb_extract_id(f"https://weibo.com/2803301701/{BID}") == WID
+    assert downloader._wb_extract_id(f"https://weibo.com/2803301701/{WID}") == WID
+    assert downloader._wb_extract_id(f"https://m.weibo.cn/status/{WID}") == WID
+    assert downloader._wb_extract_id(f"https://m.weibo.cn/detail/{WID}") == WID
+    assert downloader._wb_extract_id(f"https://weibo.cn/2803301701/{BID}") == WID
+    # 带追踪参数不误判
+    assert downloader._wb_extract_id(f"https://weibo.com/2803301701/{BID}?refer_flag=xx") == WID
+    # 非单帖形态 → None（用户主页/子页；bid 段 9-20 位限制排除 profile/home 等短段）
+    assert downloader._wb_extract_id("https://weibo.com/2803301701/profile") is None
+    assert downloader._wb_extract_id("https://weibo.com/u/2803301701") is None
+    assert downloader._wb_extract_id("https://weibo.com") is None
+    # t.cn 短链：打桩 302 展开后递归判定（不发真实网络）
+    orig = downloader._wb_expand_short
+    downloader._wb_expand_short = lambda url, max_hops=2: f"https://weibo.com/2803301701/{BID}"
+    try:
+        assert downloader._wb_extract_id("https://t.cn/RiqoY4sQ5") == WID
+    finally:
+        downloader._wb_expand_short = orig
+    print("extract_id forms OK")
+
+
+def test_orig_url():
+    # mw2000 → large；host/pid/扩展名不变（设计 §3.1 实测规则）
+    pic = {"large": {"url": "https://wx3.sinaimg.cn/mw2000/0033ImPzly1ibgybdcne4j62yo1z4hdv02.jpg"}}
+    assert downloader._wb_orig_url(pic) == \
+        "https://wx3.sinaimg.cn/large/0033ImPzly1ibgybdcne4j62yo1z4hdv02.jpg"
+    # gif 扩展名保留
+    pic_gif = {"large": {"url": "https://wx1.sinaimg.cn/mw2000/abc123.gif"}}
+    assert downloader._wb_orig_url(pic_gif) == "https://wx1.sinaimg.cn/large/abc123.gif"
+    # 幂等：已是 large 原样返回
+    pic_large = {"large": {"url": "https://wx3.sinaimg.cn/large/abc.jpg"}}
+    assert downloader._wb_orig_url(pic_large) == "https://wx3.sinaimg.cn/large/abc.jpg"
+    # 无 large 键 → 退化用 url 键；结构异常 → None
+    assert downloader._wb_orig_url({"url": "https://wx2.sinaimg.cn/orj360/x.jpg"}) == \
+        "https://wx2.sinaimg.cn/large/x.jpg"
+    assert downloader._wb_orig_url(None) is None
+    assert downloader._wb_orig_url({}) is None
+    print("orig_url OK")
+
+
+def test_pick_video_url():
+    # 清晰度实测序：720p > hd > ld > stream_url_hd > stream_url（设计 §3.2）
+    assert downloader._wb_pick_video_url({"urls": {
+        "mp4_hd_mp4": "u_hd", "mp4_720p_mp4": "u_720", "mp4_ld_mp4": "u_ld"}}) == "u_720"
+    assert downloader._wb_pick_video_url({"urls": {"mp4_hd_mp4": "u_hd"}}) == "u_hd"
+    assert downloader._wb_pick_video_url({"urls": {"mp4_ld_mp4": "u_ld"}}) == "u_ld"
+    assert downloader._wb_pick_video_url({"media_info": {"stream_url_hd": "u_shd"}}) == "u_shd"
+    assert downloader._wb_pick_video_url({"media_info": {"stream_url": "u_s"}}) == "u_s"
+    # 游客受限帖（无 urls）→ None（R9）
+    assert downloader._wb_pick_video_url({"page_title": "x"}) is None
+    assert downloader._wb_pick_video_url(None) is None
+    assert downloader._wb_pick_video_url({}) is None
+    print("pick_video_url OK")
+
+
+def test_normalize():
+    # tracking 参数剥离（bid/mid 形态保留）
+    n = downloader.normalize_url(f"https://weibo.com/2803301701/{BID}?refer_flag=1&wm=333")
+    assert n == f"https://weibo.com/2803301701/{BID}", n
+    # m.weibo.cn/status/{wid} → detail/{wid} 归一
+    n2 = downloader.normalize_url(f"https://m.weibo.cn/status/{WID}?from=feed")
+    assert n2 == f"https://m.weibo.cn/detail/{WID}", n2
+    # t.cn 透传（normalize 纯函数不发请求）
+    n3 = downloader.normalize_url("https://t.cn/RiqoY4sQ5")
+    assert n3 == "https://t.cn/RiqoY4sQ5", n3
+    # 非微博链接不受影响
+    assert downloader.normalize_url("https://www.youtube.com/watch?v=abc") == \
+        "https://www.youtube.com/watch?v=abc"
+    print("normalize OK")
+
+
+def test_detect_routing():
+    # status 页 → platform=weibo + is_image=True（走 download_image 分流）
+    r = json.loads(downloader.detect_platform(f"https://weibo.com/2803301701/{BID}"))
+    assert r["platform"] == "weibo" and r["is_image"] is True, r
+    r2 = json.loads(downloader.detect_platform(f"https://m.weibo.cn/detail/{WID}"))
+    assert r2["platform"] == "weibo" and r2["is_image"] is True, r2
+    # sinaimg.cn 直链独立命中（非 weibo.com 子串，域名表单独注册）
+    r3 = json.loads(downloader.detect_platform("https://wx3.sinaimg.cn/large/abc123.jpg"))
+    assert r3["platform"] == "weibo" and r3["is_image"] is True, r3
+    # weibocdn 视频直链 → weibo + is_image=False（走 download_video 分流）
+    r4 = json.loads(downloader.detect_platform("https://f.video.weibocdn.com/o0/xyz.mp4?label=mp4_720p"))
+    assert r4["platform"] == "weibo" and r4["is_image"] is False, r4
+    print("detect routing OK")
+
+
+def test_analyze_passthrough():
+    # 形态放行：识别阶段不调微博 API / 不触网（防识别死锁 R4）
+    saved_show, saved_expand = downloader._wb_api_show, downloader._wb_expand_short
+
+    def _boom(*a, **k):
+        raise AssertionError("analyze_url must not call weibo API/network")
+
+    downloader._wb_api_show = _boom
+    downloader._wb_expand_short = _boom
+    try:
+        a = json.loads(downloader.analyze_url(f"https://m.weibo.cn/detail/{WID}"))
+        assert a.get("success") and a["title"] == f"wb_{WID}", a
+        a2 = json.loads(downloader.analyze_url(f"https://weibo.com/2803301701/{BID}"))
+        assert a2.get("success") and a2["title"] == f"wb_{WID}", a2
+        # sinaimg 直链放行
+        a3 = json.loads(downloader.analyze_url("https://wx3.sinaimg.cn/large/abc.jpg"))
+        assert a3.get("success") and a3["ext"] == "jpg", a3
+    finally:
+        downloader._wb_api_show, downloader._wb_expand_short = saved_show, saved_expand
+    print("analyze passthrough OK")
+
+
+def test_download_contract():
+    # 行为级：桩掉 API/网络层，走真 _wb_download，断言返回契约
+    tmp = tempfile.mkdtemp(prefix="wb_ut_")
+    saved = {}
+    try:
+        saved["_wb_api_show"] = downloader._wb_api_show
+        saved["_wb_fetch_bytes"] = downloader._wb_fetch_bytes
+        saved["_requests_download_retry"] = downloader._requests_download_retry
+
+        # 图文帖：验证 size 段改写生效（fetch 收到的是 large 而非 mw2000）
+        got = {}
+
+        def fake_show(wid):
+            return {"text": "测试文案 <a href='#'>#话题#</a>", "pic_num": 1,
+                    "pics": [{"pid": "abc", "large": {"url": "https://wx3.sinaimg.cn/mw2000/abc.jpg"}}]}
+
+        def fake_fetch(url, referer=downloader._WB_REFERER):
+            got["url"] = url
+            got["referer"] = referer
+            return b"\xff\xd8" + b"x" * 2048
+
+        downloader._wb_api_show = fake_show
+        downloader._wb_fetch_bytes = fake_fetch
+        r = json.loads(downloader._wb_download(f"https://weibo.com/2803301701/{BID}", tmp))
+        assert r["success"] and len(r["files"]) == 1, r
+        assert os.path.basename(r["files"][0]) == f"UD_wb_{WID}_p0.jpg", r
+        assert got["url"].endswith("/large/abc.jpg"), got  # 原图改写生效
+        assert got["referer"] == "https://m.weibo.cn/"     # Referer 防盗链生效
+        assert r["needs_remux"] is False and r["platform"] == "weibo", r
+        assert r["title"].startswith("测试文案"), r
+
+        # 视频帖：视频直链走流式下载，契约 needs_remux=False
+        def fake_show_v(wid):
+            return {"text": "视频帖", "page_info": {"type": "video",
+                    "urls": {"mp4_720p_mp4": "https://f.video.weibocdn.com/v.mp4?Expires=1"}}}
+
+        def fake_retry(url, filepath, headers, tries=3, progress_cb=None, resume=True):
+            got["v_url"] = url
+            got["v_referer"] = headers.get("Referer")
+            with open(filepath, "wb") as f:
+                f.write(b"\x00\x00\x00\x18ftypmp42" + b"x" * 204800)
+            return True
+
+        downloader._wb_api_show = fake_show_v
+        downloader._requests_download_retry = fake_retry
+        r2 = json.loads(downloader._wb_download(f"https://m.weibo.cn/detail/{WID}", tmp))
+        assert r2["success"] and len(r2["files"]) == 1, r2
+        assert os.path.basename(r2["files"][0]) == f"UD_wb_{WID}.mp4", r2
+        assert got["v_url"].startswith("https://f.video.weibocdn.com/"), got
+        assert got["v_referer"] == "https://m.weibo.cn/", got
+        assert r2["needs_remux"] is False, r2
+
+        # 失败路径：API 失败 → success=false error JSON（短路不透传），带真实归因
+        def fake_show_fail(wid):
+            downloader._wb_last_error = "微博不存在或已删除"
+            return None
+
+        downloader._wb_api_show = fake_show_fail
+        r3 = json.loads(downloader._wb_download(f"https://m.weibo.cn/detail/{WID}", tmp))
+        assert r3["success"] is False and "微博" in r3["error"], r3
+
+        # 非单帖形态 → None 交上层降级链
+        downloader._wb_last_error = ""
+        assert downloader._wb_download("https://weibo.com", tmp) is None
+        print("download contract OK (behavioral)")
+    finally:
+        for k, v in saved.items():
+            setattr(downloader, k, v)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_fetch_bytes_magic():
+    # 三态桩测试：jpeg 放行 / HTML 假产物拒绝（R5）/ 过小拒绝
+    class _Resp:
+        def __init__(self, content, status=200):
+            self.content = content
+            self.status_code = status
+            self.text = ""
+
+    real_requests = sys.modules.get("requests")
+    try:
+        sys.modules["requests"] = types.SimpleNamespace(
+            get=lambda *a, **k: _Resp(b"\xff\xd8" + b"y" * 2048))
+        assert downloader._wb_fetch_bytes("https://wx3.sinaimg.cn/large/a.jpg") is not None
+
+        sys.modules["requests"] = types.SimpleNamespace(
+            get=lambda *a, **k: _Resp(b"<html>Sina Visitor System</html>"))
+        assert downloader._wb_fetch_bytes("https://wx3.sinaimg.cn/large/a.jpg") is None
+
+        sys.modules["requests"] = types.SimpleNamespace(
+            get=lambda *a, **k: _Resp(b"\xff\xd8tiny"))
+        assert downloader._wb_fetch_bytes("https://wx3.sinaimg.cn/large/a.jpg") is None
+
+        # 403 → _wb_last_error 带真实状态码归因
+        sys.modules["requests"] = types.SimpleNamespace(
+            get=lambda *a, **k: _Resp(b"x", status=403))
+        assert downloader._wb_fetch_bytes("https://wx3.sinaimg.cn/large/a.jpg") is None
+        assert "403" in downloader._wb_last_error, downloader._wb_last_error
+    finally:
+        if real_requests is not None:
+            sys.modules["requests"] = real_requests
+    print("fetch_bytes magic OK")
+
+
+def test_no_polling_config():
+    # 风控约束 + Referer 防盗链 + 域名表（源码赋值式断言，仅限静态事实）
+    src = open(os.path.join(os.path.dirname(__file__), '..', 'standalone-android',
+                            'app', 'src', 'main', 'python', 'downloader.py'),
+               encoding='utf-8').read()
+    # Referer 常量 + 全链路使用（sinaimg/weibocdn 无 Referer 一律 403，§3.3）
+    assert '_WB_REFERER = "https://m.weibo.cn/"' in src
+    assert '"Referer": _WB_REFERER' in src
+    assert 'referer=_WB_REFERER' in src
+    # 逐张间隔（风控收紧）
+    assert "_time.sleep(0.5)" in src
+    # 域名表：sinaimg.cn / weibocdn.com 非 weibo.com 子串，需单独注册（R3）
+    assert '"weibo": ["weibo.com", "weibo.cn", "t.cn", "sinaimg.cn", "weibocdn.com", "sina.cn"]' in src
+    # 主路径只打 1 次 show：_wb_api_show 函数体内无轮询重试（R1）
+    seg = src[src.find("def _wb_api_show"):src.find("def _wb_api_longtext")]
+    assert "for attempt" not in seg and "while " not in seg and "range(3" not in seg, seg
+    print("no-polling config OK")
+
+
+if __name__ == "__main__":
+    test_bid2mid()
+    test_mid2bid_roundtrip()
+    test_extract_id_forms()
+    test_orig_url()
+    test_pick_video_url()
+    test_normalize()
+    test_detect_routing()
+    test_analyze_passthrough()
+    test_download_contract()
+    test_fetch_bytes_magic()
+    test_no_polling_config()
+    print("=== 全部微博纯函数单测通过 ===")
