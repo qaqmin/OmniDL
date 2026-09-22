@@ -3590,10 +3590,17 @@ def _wb_download(url, dl_dir, progress_callback=None, base_opts=None):
         # ② 视频：清晰度选取 → 流式直下（心跳防看门狗误杀；Expires 签名即取即下 R8）。
         # .part 中转同直链分支：失败半截留 .part 统一删，成品名文件与用户既有
         # 完整视频不被触碰（连接层失败一个字节没写也按保留成品处理）。
+        # .part 名带 URL 指纹：vpath 是 wid 级而 video_url 随 rendition 变
+        # （游客→登录、清晰度档变化），崩溃孤儿 .part 若按 wid 命名，下一次
+        # 换 rendition 会被 Range 续传当基底 → 旧段+新段拼接损坏却判 success
+        # （同直链分支已修的残留类）。同一次调用内 video_url 恒定，attempt
+        # 2/3 的续传不受影响；崩溃孤儿代价是不再被同名复用回收（可接受）。
         video_url = _wb_pick_video_url(mblog.get("page_info"))
         if video_url:
             vpath = os.path.join(dl_dir, f"UD_wb_{wid}.mp4")
-            vpart = vpath + ".part"
+            import hashlib as _hl
+            vpart = "{}.{}.part".format(
+                vpath, _hl.md5(video_url.encode("utf-8")).hexdigest()[:8])
 
             def _vcb(done, tot):
                 if progress_callback is not None and tot:

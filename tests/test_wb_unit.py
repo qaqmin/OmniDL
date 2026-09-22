@@ -429,6 +429,120 @@ def test_direct_video_keep_existing_file():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_main_video_part_isolation():
+    # P2-1/P2-2 回归（主路径 wid 级 .part）：真层 _requests_download_retry
+    # （requests 模块级打桩），覆盖三场景：
+    # ① 既有完整 UD_wb_{wid}.mp4 + 连接层失败×3 → 字节级保留 + .part 不残留；
+    # ② 崩溃孤儿 .part（旧 rendition / 旧式裸 .part 名）不得被新 rendition
+    #    的续传当基底（拼接损坏却判 success 的病灶）；
+    # ③ 同 URL 崩溃残留（指纹名 .part）仍正常 Range 续传（attempt 2/3 与
+    #    崩溃续传能力不回退）。
+    tmp = tempfile.mkdtemp(prefix="wb_ut5_")
+    real_requests = sys.modules.get("requests")
+    saved_show = downloader._wb_api_show
+    wid = WID
+    vpath = os.path.join(tmp, f"UD_wb_{wid}.mp4")
+    url_a = "https://f.video.weibocdn.com/o0/A.mp4?Expires=1&ssig=a"
+    url_b = "https://f.video.weibocdn.com/o0/B.mp4?Expires=2&ssig=b"
+    part_a = "{}.{}.part".format(
+        vpath, hashlib.md5(url_a.encode()).hexdigest()[:8])
+    part_b = "{}.{}.part".format(
+        vpath, hashlib.md5(url_b.encode()).hexdigest()[:8])
+    full_body = b"\x00\x00\x00\x18ftypmp42" + b"k" * 300000
+
+    class _Resp:
+        def __init__(self, status=200, headers=None, chunks=None):
+            self.status_code = status
+            self.headers = headers or {}
+            self._chunks = chunks or []
+
+        def raise_for_status(self):
+            pass
+
+        def iter_content(self, n):
+            return iter(list(self._chunks))
+
+        def close(self):
+            pass
+
+    class _Req:
+        def __init__(self, resp=None):
+            self.resp = resp
+            self.calls = []
+
+        def get(self, url, **k):
+            self.calls.append(k)
+            if self.resp is None:
+                raise ConnectionError("ConnectionResetError(10054)")
+            return self.resp
+
+    class _Boom406:
+        def get(self, url, **k):
+            raise ConnectionError("ConnectionResetError(10054)")
+
+    def _show_with(url):
+        def fake_show(w):
+            return {"text": "视频帖", "page_info": {"type": "video",
+                    "urls": {"mp4_720p_mp4": url}}}
+        return fake_show
+
+    try:
+        downloader._wb_api_show = _show_with(url_a)
+
+        # ① 既有完整成品 + 连接层失败×3 → 保留成品，.part 不残留
+        with open(vpath, "wb") as f:
+            f.write(full_body)
+        sys.modules["requests"] = types.SimpleNamespace(get=_Boom406().get)
+        r = json.loads(downloader._wb_download(
+            f"https://m.weibo.cn/detail/{wid}", tmp))
+        assert r["success"] is False and "视频下载失败" in r["error"], r
+        with open(vpath, "rb") as f:
+            assert f.read() == full_body, "主路径既有完整文件被误删/改写（P1 同型回归）"
+        assert not os.path.exists(part_a), "失败后 .part 不应残留"
+
+        # ② 换 rendition（url_b）隔离：预置 url_a 的崩溃孤儿 .part（A 段垃圾）
+        #    + 旧式裸 .part（修复前的 wid 级命名），新下载 200 全量 B 段
+        #    → 产物只能是纯 B 段，孤儿一律不被续传复用。
+        with open(part_a, "wb") as f:
+            f.write(b"A-SEGMENT-GARBAGE" * 6400)  # 102400B，对齐常见续传起点
+        with open(vpath + ".part", "wb") as f:
+            f.write(b"BARE-PART-GARBAGE" * 6400)
+        downloader._wb_api_show = _show_with(url_b)
+        fake_b = _Req(_Resp(chunks=[b"\x00\x00\x00\x18ftypmp42" + b"b" * 204800]))
+        sys.modules["requests"] = types.SimpleNamespace(get=fake_b.get)
+        r2 = json.loads(downloader._wb_download(
+            f"https://m.weibo.cn/detail/{wid}", tmp))
+        assert r2["success"] and r2["filename"] == f"UD_wb_{wid}.mp4", r2
+        with open(vpath, "rb") as f:
+            body = f.read()
+        assert b"A-SEGMENT-GARBAGE" not in body and b"BARE-PART-GARBAGE" not in body, \
+            "孤儿 .part 被续传当基底（跨 rendition 拼接损坏）"
+        assert body[12:] == b"b" * 204800, "产物应为纯 B 段"
+        assert os.path.exists(part_a) and os.path.exists(vpath + ".part"), \
+            "不同 rendition 的孤儿 .part 不应被触碰"
+
+        # ③ 同 URL 崩溃残留（url_b 指纹 .part，恰 102400B 对齐起点）仍走 206 续传
+        with open(part_b, "wb") as f:
+            f.write(b"\x00\x00\x00\x18ftypmp42" + b"b" * (102400 - 12))
+        os.remove(vpath)  # 清掉②产物，验证 .part 残留单独可续传
+        r206 = _Resp(status=206, headers={"Content-Range": "bytes 102400-204799/204808"},
+                     chunks=[b"b" * 102408])
+        fake_c = _Req(r206)
+        sys.modules["requests"] = types.SimpleNamespace(get=fake_c.get)
+        r3 = json.loads(downloader._wb_download(
+            f"https://m.weibo.cn/detail/{wid}", tmp))
+        assert r3["success"], r3
+        assert os.path.getsize(vpath) == 204808, os.path.getsize(vpath)
+        assert fake_c.calls[0].get("headers", {}).get("Range") == "bytes=102400-", \
+            "同 URL 指纹 .part 残留仍应走 Range 续传（不回退）"
+        print("main video part isolation OK")
+    finally:
+        downloader._wb_api_show = saved_show
+        if real_requests is not None:
+            sys.modules["requests"] = real_requests
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def test_fetch_stream_break():
     # P2-2：_wb_fetch_bytes 读流中途断流 → 返回 None + 中文归因（异常不逃逸）。
     # 旧实现 iter_content 在 try 外，断流异常直接抛给调用方：图文帖整帖中断、
@@ -614,6 +728,7 @@ if __name__ == "__main__":
     test_direct_video_streaming()
     test_direct_video_residual_real_layer()
     test_direct_video_keep_existing_file()
+    test_main_video_part_isolation()
     test_fetch_stream_break()
     test_download_contract()
     test_fetch_bytes_magic()
