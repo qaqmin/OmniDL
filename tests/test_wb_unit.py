@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """微博管线纯函数单测（无网络依赖，参照 Pixiv test_px_unit 风格）"""
-import sys, os, json, types, tempfile, shutil
+import sys, os, json, types, tempfile, shutil, hashlib
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'standalone-android', 'app', 'src', 'main', 'python'))
 import downloader
 
@@ -254,17 +254,17 @@ def test_direct_video_streaming():
 
         downloader._wb_fetch_bytes = _boom_fetch
         downloader._requests_download_retry = fake_retry
-        r = json.loads(downloader._wb_download(
-            "https://f.video.weibocdn.com/o0/xyz.mp4?Expires=1&ssig=abc", tmp))
-        assert r["success"] and r["filename"] == "UD_wb_direct.mp4", r
+        _u = "https://f.video.weibocdn.com/o0/xyz.mp4?Expires=1&ssig=abc"
+        r = json.loads(downloader._wb_download(_u, tmp))
+        _direct_name = "UD_wb_" + hashlib.md5(_u.encode()).hexdigest()[:10] + ".mp4"
+        assert r["success"] and r["filename"] == _direct_name, r
         assert got["retry"] == 1 and got["fetch"] == 0, got
         assert got["referer"] == "https://m.weibo.cn/", got
         assert downloader._wb_last_error == "", downloader._wb_last_error  # 成功清零
 
         # 下载器失败 → error JSON 带 fallback 归因，不落 None
         downloader._requests_download_retry = lambda *a, **k: False
-        r2 = json.loads(downloader._wb_download(
-            "https://f.video.weibocdn.com/o0/xyz.mp4", tmp))
+        r2 = json.loads(downloader._wb_download(_u, tmp))
         assert r2["success"] is False and "微博直链下载失败" in r2["error"], r2
 
         # 下载成功但响应是 HTML 假产物（魔数不符）→ 删档 + 归因 + 不进 files
@@ -274,15 +274,146 @@ def test_direct_video_streaming():
             return True
 
         downloader._requests_download_retry = fake_bad
-        r3 = json.loads(downloader._wb_download(
-            "https://f.video.weibocdn.com/o0/xyz.mp4", tmp))
+        r3 = json.loads(downloader._wb_download(_u, tmp))
         assert r3["success"] is False and "MP4" in r3["error"], r3
-        assert not os.path.exists(os.path.join(tmp, "UD_wb_direct.mp4")), "bad file must be removed"
+        assert not os.path.exists(os.path.join(tmp, _direct_name)), "bad file must be removed"
     finally:
         downloader._wb_fetch_bytes = saved_fetch
         downloader._requests_download_retry = saved_retry
         shutil.rmtree(tmp, ignore_errors=True)
     print("direct video streaming OK")
+
+
+def test_direct_video_residual_real_layer():
+    # P2-2：直链 mp4 残留场景，走「真 _requests_download_retry」（requests 模块级
+    # 打桩，不桩函数本身——旧用例把该函数整体桩掉，恰好绕过 bug 所在层）。
+    # 覆盖三点：① 失败删残留（不留下半截文件）；② 文件名带 URL 指纹（不同直链
+    # 残留互不污染）；③ 真层下载成功落盘 + 魔数校验通过。
+    tmp = tempfile.mkdtemp(prefix="wb_ut3_")
+    real_requests = sys.modules.get("requests")
+    url = "https://f.video.weibocdn.com/o0/res.mp4?Expires=9&ssig=x"
+    direct_name = "UD_wb_" + hashlib.md5(url.encode()).hexdigest()[:10] + ".mp4"
+    vpath = os.path.join(tmp, direct_name)
+
+    class _Resp:
+        def __init__(self, status=200, headers=None, chunks=None, boom=False):
+            self.status_code = status
+            self.headers = headers or {}
+            self._chunks = chunks or []
+            self._boom = boom
+            self.closed = False
+
+        def raise_for_status(self):
+            pass
+
+        def iter_content(self, n):
+            if self._boom:
+                # 模拟中途断流：吐 1 块后抛连接异常（半截文件来源）。
+                # 生成器必须收敛在内层函数——本函数体一旦含 yield 即整体生成器化，
+                # 非 boom 分支的 return iter(...) 会被当作 StopIteration.value 吞掉。
+                def _gen():
+                    yield self._chunks[0]
+                    raise ConnectionError("ConnectionResetError(10054)")
+                return _gen()
+            return iter(list(self._chunks))
+
+        def close(self):
+            self.closed = True
+
+    class _Req:
+        def __init__(self, resp):
+            self.resp = resp
+            self.calls = []
+
+        def get(self, url, **k):
+            self.calls.append(k)
+            if isinstance(self.resp, list):
+                return self.resp.pop(0)
+            return self.resp
+
+    try:
+        # 场景①：盘上已有上次失败残留（半截垃圾），本次请求直接断流失败 ×3
+        # → _wb_download 返回 error，且残留文件被删（不再留半截垃圾）。
+        with open(vpath, "wb") as f:
+            f.write(b"OLD-GARBAGE-LEFTOVER" * 100)
+        fake = _Req(_Resp(chunks=[b"\x00\x00\x00\x18ftyp" + b"a" * 65536], boom=True))
+        sys.modules["requests"] = types.SimpleNamespace(get=fake.get)
+        r = json.loads(downloader._wb_download(url, tmp))
+        assert r["success"] is False and "微博直链下载失败" in r["error"], r
+        assert not os.path.exists(vpath), "残留半截文件失败后必须删除"
+        assert len(fake.calls) == 3, len(fake.calls)  # 内部重试 3 次都发生
+
+        # 场景②：不同 URL 的指纹名不同 → 旧残留（另一 URL 的半截文件）不会被
+        # 本 URL 的 resume 当基底（旧实现固定名 UD_wb_direct.mp4 会串档）。
+        url_b = "https://f.video.weibocdn.com/o0/other.mp4?Expires=8"
+        name_b = "UD_wb_" + hashlib.md5(url_b.encode()).hexdigest()[:10] + ".mp4"
+        assert name_b != direct_name, "不同 URL 必须得到不同指纹名"
+        with open(os.path.join(tmp, name_b), "wb") as f:
+            f.write(b"OTHER-URL-LEFTOVER")
+        # 下载 url 成功（200 全量），产物不得混入 other 的残留字节
+        ok_resp = _Resp(chunks=[b"\x00\x00\x00\x18ftypmp42" + b"v" * 204800])
+        fake2 = _Req(ok_resp)
+        sys.modules["requests"] = types.SimpleNamespace(get=fake2.get)
+        r2 = json.loads(downloader._wb_download(url, tmp))
+        assert r2["success"] and r2["filename"] == direct_name, r2
+        with open(vpath, "rb") as f:
+            body = f.read()
+        assert body[:4] == b"\x00\x00\x00\x18" and body[4:8] == b"ftyp", "文件头损坏"
+        assert b"OTHER-URL-LEFTOVER" not in body and b"OLD-GARBAGE" not in body, \
+            "产物混入了他 URL 残留字节（resume 串档）"
+        assert fake2.calls[0].get("headers", {}).get("Referer") == "https://m.weibo.cn/", \
+            "直链必须带 Referer 防盗链"
+
+        # 场景③：同 URL 断点续传仍工作（206 响应），保证指纹名没把正常续传砍掉。
+        # 残留长度必须与 Content-Range 起点一致（真层有起点校验，对不上会弃用续传）
+        with open(vpath, "wb") as f:
+            f.write(b"\x00\x00\x00\x18ftypmp42" + b"v" * (102400 - 12))  # 恰 102400B（头 12B）
+        r206 = _Resp(status=206, headers={"Content-Range": "bytes 102400-204799/204808"},
+                     chunks=[b"v" * 102408])
+        fake3 = _Req(r206)
+        sys.modules["requests"] = types.SimpleNamespace(get=fake3.get)
+        r3 = json.loads(downloader._wb_download(url, tmp))
+        assert r3["success"], r3
+        assert os.path.getsize(vpath) == 204808, os.path.getsize(vpath)
+        assert fake3.calls[0].get("headers", {}).get("Range") == "bytes=102400-", \
+            "同 URL 残留仍应走 Range 续传（正常能力不回退）"
+        print("direct video residual real-layer OK")
+    finally:
+        if real_requests is not None:
+            sys.modules["requests"] = real_requests
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_fetch_stream_break():
+    # P2-2：_wb_fetch_bytes 读流中途断流 → 返回 None + 中文归因（异常不逃逸）。
+    # 旧实现 iter_content 在 try 外，断流异常直接抛给调用方：图文帖整帖中断、
+    # 直链图片分支把英文异常暴露给上层。
+    class _Resp:
+        def __init__(self, chunks):
+            self.status_code = 200
+            self.headers = {"content-length": str(sum(map(len, chunks)))}
+            self._chunks = chunks
+            self.closed = False
+
+        def iter_content(self, n):
+            # 吐第一块后连接断掉（模拟中途断流）
+            yield self._chunks[0]
+            raise ConnectionError("ConnectionResetError(10054)")
+
+        def close(self):
+            self.closed = True
+
+    real_requests = sys.modules.get("requests")
+    try:
+        sys.modules["requests"] = types.SimpleNamespace(
+            get=lambda *a, **k: _Resp([b"\xff\xd8" + b"y" * 4096]))
+        out = downloader._wb_fetch_bytes("https://wx3.sinaimg.cn/large/break.jpg")
+        assert out is None, "断流必须返回 None 而非异常逃逸"
+        assert "中断" in downloader._wb_last_error, downloader._wb_last_error
+    finally:
+        if real_requests is not None:
+            sys.modules["requests"] = real_requests
+    print("fetch stream break OK")
 
 
 def test_download_contract():
@@ -436,6 +567,8 @@ if __name__ == "__main__":
     test_analyze_tcn_release()
     test_fetch_oversize_cap()
     test_direct_video_streaming()
+    test_direct_video_residual_real_layer()
+    test_fetch_stream_break()
     test_download_contract()
     test_fetch_bytes_magic()
     test_no_polling_config()

@@ -3348,14 +3348,27 @@ def _wb_fetch_bytes(url, referer=_WB_REFERER):
         r.close()
         return None
     chunks, got = [], 0
-    for chunk in r.iter_content(1 << 16):
-        chunks.append(chunk)
-        got += len(chunk)
-        if got > _WB_FETCH_MAX_BYTES:
-            _wb_last_error = f"文件超过 {round(_WB_FETCH_MAX_BYTES / (1024 * 1024))}MB 上限"
-            _wb_log(f"fetch over cap while streaming: {got}B")
+    # 读流循环必须自带 try：改 stream=True 后真正的数据读取发生在 iter_content
+    # （外层 try 只包 get），中途断流异常若逃逸 → 图文帖整帖中断丢已下图片 /
+    # 直链图片分支把英文异常暴露给上层。旧非流式实现整个响应体在 get 内读完、
+    # 异常可被捕获，此处恢复等价的失败归档契约（None + _wb_last_error）。
+    try:
+        for chunk in r.iter_content(1 << 16):
+            chunks.append(chunk)
+            got += len(chunk)
+            if got > _WB_FETCH_MAX_BYTES:
+                _wb_last_error = f"文件超过 {round(_WB_FETCH_MAX_BYTES / (1024 * 1024))}MB 上限"
+                _wb_log(f"fetch over cap while streaming: {got}B")
+                r.close()
+                return None
+    except Exception as e:
+        _wb_last_error = f"数据传输中断：{type(e).__name__}"
+        _wb_log(f"fetch {url[:80]} stream exception: {type(e).__name__}")
+        try:
             r.close()
-            return None
+        except Exception:
+            pass
+        return None
     data = b"".join(chunks)
     ok = (data[:2] == b"\xff\xd8" or data[:8] == b"\x89PNG\r\n\x1a\n"
           or data[:4] == b"GIF8" or data[:4] == b"RIFF"
@@ -3411,7 +3424,13 @@ def _wb_download(url, dl_dir, progress_callback=None, base_opts=None):
             # 误杀（PythonBridge stallS=120）+ 大文件 OOM 面；与 show 主路径视频段
             # 同款 _requests_download_retry（Referer + 心跳 + 重试 + 断点续传）。
             if re.search(r"\.mp4([?#]|$)", url, re.IGNORECASE):
-                _vpath = os.path.join(dl_dir, "UD_wb_direct.mp4")
+                # 文件名带 URL 指纹：固定名 UD_wb_direct.mp4 + resume=True 会让
+                # 上次失败残留的半截文件被当断点续传基底（旧字节 + 新视频尾部 =
+                # 损坏文件却判 success，真网已复现），指纹隔离不同直链的残留。
+                import hashlib
+                _direct_name = "UD_wb_" + hashlib.md5(
+                    url.encode("utf-8")).hexdigest()[:10] + ".mp4"
+                _vpath = os.path.join(dl_dir, _direct_name)
 
                 def _dcb(done, tot):
                     if progress_callback is not None and tot:
@@ -3451,6 +3470,12 @@ def _wb_download(url, dl_dir, progress_callback=None, base_opts=None):
                         "title": os.path.basename(_vpath),
                     })
                 _wb_log("direct video download failed (3 tries)")
+                # 失败删残留：半截文件不再留在盘上（防同 URL 重试时被 resume
+                # 当基底拼出损坏文件，也防用户误取半截视频）
+                try:
+                    os.remove(_vpath)
+                except Exception:
+                    pass
                 return _safe_json({
                     "success": False,
                     "error": "微博直链下载失败：" + (_wb_last_error or "视频下载失败（网络重试耗尽）"),
