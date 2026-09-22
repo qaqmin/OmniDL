@@ -226,6 +226,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnLoginYoutube.setOnClickListener { openLogin("youtube") }
         binding.btnLoginInstagram.setOnClickListener { openLogin("instagram") }
         binding.btnLoginPixiv.setOnClickListener { openLogin("pixiv") }
+        binding.btnLoginWeibo.setOnClickListener { openLogin("weibo") }
     }
 
     private fun openLogin(platform: String) {

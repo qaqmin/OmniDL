@@ -224,6 +224,10 @@ class LoginActivity : AppCompatActivity() {
         "instagram" -> "https://www.instagram.com/"
         // Pixiv cookie 存 .pixiv.net 域（PHPSESSID），主域导航确保记录
         "pixiv" -> "https://www.pixiv.net/"
+        // 微博 cookie 存 .weibo.com 域（SUB/SUBP 等），登录完成 302 回主域时导航
+        // 确保 CookieManager 记录完整（既有缺口：此前落到 else 分支 = bilibili，
+        // 导致 .weibo.com 域 cookie 落库不完整）
+        "weibo" -> "https://weibo.com/"
         else -> "https://www.bilibili.com/"
     }
 
@@ -232,7 +236,10 @@ class LoginActivity : AppCompatActivity() {
         // YouTube 也用桌面UA：移动UA会被引导「打开应用」
         // Instagram 也用桌面UA：移动UA会被跳转 App 推广页/引导下载
         // Pixiv 也用桌面UA：登录页 reCAPTCHA 桌面渲染更完整
-        "xiaohongshu", "douyin", "yuanbao", "youtube", "instagram", "pixiv" -> "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
+        // 微博也用桌面UA：login.php 桌面版含扫码/账号密码完整形态
+        // （实测两种 UA 均 302 至 passport.weibo.com/visitor 访客引导，WebView 内自动通过）
+        "xiaohongshu", "douyin", "yuanbao", "youtube", "instagram", "pixiv", "weibo" ->
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
         else -> "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Mobile Safari/537.36"
     }
 

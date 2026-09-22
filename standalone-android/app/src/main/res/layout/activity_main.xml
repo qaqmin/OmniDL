@@ -235,6 +235,20 @@
             android:text="Pixiv"
             android:textColor="#0096FA"
             android:textSize="11sp" />
+
+        <TextView
+            android:id="@+id/btnLoginWeibo"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/bg_login_btn"
+            android:clickable="true"
+            android:focusable="true"
+            android:paddingHorizontal="10dp"
+            android:paddingVertical="4dp"
+            android:text="微博"
+            android:textColor="#E6162D"
+            android:textSize="11sp" />
     </LinearLayout>
 
     <!-- 解析结果 -->
