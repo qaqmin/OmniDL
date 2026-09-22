@@ -267,8 +267,12 @@ def test_direct_video_streaming():
         r2 = json.loads(downloader._wb_download(_u, tmp))
         assert r2["success"] is False and "微博直链下载失败" in r2["error"], r2
 
-        # 下载成功但响应是 HTML 假产物（魔数不符）→ 删档 + 归因 + 不进 files
+        # 下载成功但响应是 HTML 假产物（魔数不符）→ 删 .part + 归因 + 不进 files，
+        # 既有成品名文件不被触碰（子场景①已合法产生成品文件，此处断言其原样不动）
+        _pre_size = os.path.getsize(os.path.join(tmp, _direct_name))
+
         def fake_bad(url, filepath, headers, tries=3, progress_cb=None, resume=True):
+            assert filepath.endswith(".part"), f"必须走 .part 中转: {filepath}"
             with open(filepath, "wb") as f:
                 f.write(b"<html>Sina Visitor System</html>" + b"z" * 204800)
             return True
@@ -276,7 +280,10 @@ def test_direct_video_streaming():
         downloader._requests_download_retry = fake_bad
         r3 = json.loads(downloader._wb_download(_u, tmp))
         assert r3["success"] is False and "MP4" in r3["error"], r3
-        assert not os.path.exists(os.path.join(tmp, _direct_name)), "bad file must be removed"
+        assert not os.path.exists(os.path.join(tmp, _direct_name + ".part")), \
+            "bad .part must be removed"
+        assert os.path.getsize(os.path.join(tmp, _direct_name)) == _pre_size, \
+            "假产物不得改写既有成品文件"
     finally:
         downloader._wb_fetch_bytes = saved_fetch
         downloader._requests_download_retry = saved_retry
@@ -332,15 +339,15 @@ def test_direct_video_residual_real_layer():
             return self.resp
 
     try:
-        # 场景①：盘上已有上次失败残留（半截垃圾），本次请求直接断流失败 ×3
-        # → _wb_download 返回 error，且残留文件被删（不再留半截垃圾）。
-        with open(vpath, "wb") as f:
+        # 场景①：盘上已有上次失败残留（.part 半截垃圾），本次请求直接断流失败 ×3
+        # → _wb_download 返回 error，且 .part 残留被删（不再留半截垃圾）。
+        with open(vpath + ".part", "wb") as f:
             f.write(b"OLD-GARBAGE-LEFTOVER" * 100)
         fake = _Req(_Resp(chunks=[b"\x00\x00\x00\x18ftyp" + b"a" * 65536], boom=True))
         sys.modules["requests"] = types.SimpleNamespace(get=fake.get)
         r = json.loads(downloader._wb_download(url, tmp))
         assert r["success"] is False and "微博直链下载失败" in r["error"], r
-        assert not os.path.exists(vpath), "残留半截文件失败后必须删除"
+        assert not os.path.exists(vpath + ".part"), ".part 残留失败后必须删除"
         assert len(fake.calls) == 3, len(fake.calls)  # 内部重试 3 次都发生
 
         # 场景②：不同 URL 的指纹名不同 → 旧残留（另一 URL 的半截文件）不会被
@@ -365,8 +372,8 @@ def test_direct_video_residual_real_layer():
             "直链必须带 Referer 防盗链"
 
         # 场景③：同 URL 断点续传仍工作（206 响应），保证指纹名没把正常续传砍掉。
-        # 残留长度必须与 Content-Range 起点一致（真层有起点校验，对不上会弃用续传）
-        with open(vpath, "wb") as f:
+        # .part 残留长度必须与 Content-Range 起点一致（真层有起点校验，对不上会弃用续传）
+        with open(vpath + ".part", "wb") as f:
             f.write(b"\x00\x00\x00\x18ftypmp42" + b"v" * (102400 - 12))  # 恰 102400B（头 12B）
         r206 = _Resp(status=206, headers={"Content-Range": "bytes 102400-204799/204808"},
                      chunks=[b"v" * 102408])
@@ -378,6 +385,44 @@ def test_direct_video_residual_real_layer():
         assert fake3.calls[0].get("headers", {}).get("Range") == "bytes=102400-", \
             "同 URL 残留仍应走 Range 续传（正常能力不回退）"
         print("direct video residual real-layer OK")
+    finally:
+        if real_requests is not None:
+            sys.modules["requests"] = real_requests
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_direct_video_keep_existing_file():
+    # P1 回归（Reviewer 真层探针复现的同型场景）：同指纹名下用户已有完整视频 +
+    # 本次请求连接层失败（requests.get 抛异常，一个字节都没写）→ 返回 error，
+    # 既有完整文件必须原样保留（.part + os.replace 方案下成品名文件只在
+    # 成功转正时被触碰，连接层失败绝不可能误删）。
+    tmp = tempfile.mkdtemp(prefix="wb_ut4_")
+    real_requests = sys.modules.get("requests")
+    url = "https://f.video.weibocdn.com/o0/keep.mp4?Expires=7&ssig=k"
+    direct_name = "UD_wb_" + hashlib.md5(url.encode()).hexdigest()[:10] + ".mp4"
+    vpath = os.path.join(tmp, direct_name)
+    full_body = b"\x00\x00\x00\x18ftypmp42" + b"k" * 300000  # 模拟既有完整 mp4
+    try:
+        with open(vpath, "wb") as f:
+            f.write(full_body)
+
+        class _Req:
+            def __init__(self):
+                self.calls = 0
+
+            def get(self, url, **k):
+                self.calls += 1
+                raise ConnectionError("ConnectionResetError(10054)")  # 连接层直接失败
+
+        fake = _Req()
+        sys.modules["requests"] = types.SimpleNamespace(get=fake.get)
+        r = json.loads(downloader._wb_download(url, tmp))
+        assert r["success"] is False and "微博直链下载失败" in r["error"], r
+        assert fake.calls == 3, fake.calls  # 3 次重试全部发生
+        with open(vpath, "rb") as f:
+            assert f.read() == full_body, "既有完整文件被误删/被改写（P1 回归）"
+        assert not os.path.exists(vpath + ".part"), "失败后 .part 不应残留"
+        print("direct video keep existing file OK")
     finally:
         if real_requests is not None:
             sys.modules["requests"] = real_requests
@@ -568,6 +613,7 @@ if __name__ == "__main__":
     test_fetch_oversize_cap()
     test_direct_video_streaming()
     test_direct_video_residual_real_layer()
+    test_direct_video_keep_existing_file()
     test_fetch_stream_break()
     test_download_contract()
     test_fetch_bytes_magic()

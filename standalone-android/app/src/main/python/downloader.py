@@ -3345,7 +3345,11 @@ def _wb_fetch_bytes(url, referer=_WB_REFERER):
     if total > _WB_FETCH_MAX_BYTES:
         _wb_last_error = f"文件过大（{round(total / (1024 * 1024), 1)}MB），超出直接下载上限"
         _wb_log(f"fetch oversize: {total}B")
-        r.close()
+        # 同下：close 独立设防，异常不逃逸（直链图片分支不在大 try 内）
+        try:
+            r.close()
+        except Exception:
+            pass
         return None
     chunks, got = [], 0
     # 读流循环必须自带 try：改 stream=True 后真正的数据读取发生在 iter_content
@@ -3359,7 +3363,12 @@ def _wb_fetch_bytes(url, referer=_WB_REFERER):
             if got > _WB_FETCH_MAX_BYTES:
                 _wb_last_error = f"文件超过 {round(_WB_FETCH_MAX_BYTES / (1024 * 1024))}MB 上限"
                 _wb_log(f"fetch over cap while streaming: {got}B")
-                r.close()
+                # close 独立设防：若落在外层 try 内，close 抛异常会被下方 except
+                # 捕获并覆盖「超上限」归因
+                try:
+                    r.close()
+                except Exception:
+                    pass
                 return None
     except Exception as e:
         _wb_last_error = f"数据传输中断：{type(e).__name__}"
@@ -3431,6 +3440,12 @@ def _wb_download(url, dl_dir, progress_callback=None, base_opts=None):
                 _direct_name = "UD_wb_" + hashlib.md5(
                     url.encode("utf-8")).hexdigest()[:10] + ".mp4"
                 _vpath = os.path.join(dl_dir, _direct_name)
+                # .part 中转落盘：下载期间写 _vpath + ".part"，成功后 os.replace
+                # 原子转正。_requests_download_retry 失败时半截残留在 .part 里，
+                # 由下方统一清理——既不污染用户既有完整文件（同 URL 二次下载是
+                # 常态：签名在 Expires 窗口内逐字符稳定），也杜绝残留被 resume
+                # 当基底。失败删除仅针对本次新建的 .part，永不触碰成品名文件。
+                _part = _vpath + ".part"
 
                 def _dcb(done, tot):
                     if progress_callback is not None and tot:
@@ -3440,16 +3455,16 @@ def _wb_download(url, dl_dir, progress_callback=None, base_opts=None):
                             pass
 
                 if _requests_download_retry(
-                        url, _vpath,
+                        url, _part,
                         {"User-Agent": _WB_UA_DESKTOP, "Referer": _WB_REFERER},
                         progress_cb=_dcb):
-                    with open(_vpath, "rb") as fh:
+                    with open(_part, "rb") as fh:
                         _vhead = fh.read(12)
-                    _vsize = os.path.getsize(_vpath)
+                    _vsize = os.path.getsize(_part)
                     if _vhead[4:8] != b"ftyp" or _vsize < 100 * 1024:
                         _wb_log(f"direct video bad magic/size: {_vhead[:8]!r} {_vsize}B")
                         try:
-                            os.remove(_vpath)
+                            os.remove(_part)
                         except Exception:
                             pass
                         _wb_last_error = "视频响应不是有效 MP4 数据"
@@ -3457,6 +3472,7 @@ def _wb_download(url, dl_dir, progress_callback=None, base_opts=None):
                             "success": False,
                             "error": "微博直链下载失败：" + _wb_last_error,
                         })
+                    os.replace(_part, _vpath)  # 原子转正：成品名文件只在此处产生
                     _wb_last_error = ""  # 成功即清零
                     _wb_log(f"direct video: {os.path.basename(_vpath)} {_vsize}B")
                     return _safe_json({
@@ -3470,10 +3486,10 @@ def _wb_download(url, dl_dir, progress_callback=None, base_opts=None):
                         "title": os.path.basename(_vpath),
                     })
                 _wb_log("direct video download failed (3 tries)")
-                # 失败删残留：半截文件不再留在盘上（防同 URL 重试时被 resume
-                # 当基底拼出损坏文件，也防用户误取半截视频）
+                # 失败清理：只删本次的 .part 半截文件，成品名文件（含用户既有
+                # 完整视频）永不触碰。空 .part（连接层失败一个字节没写）也删。
                 try:
-                    os.remove(_vpath)
+                    os.remove(_part)
                 except Exception:
                     pass
                 return _safe_json({
@@ -3571,10 +3587,13 @@ def _wb_download(url, dl_dir, progress_callback=None, base_opts=None):
             if i < len(pics) - 1:
                 _time.sleep(0.5)  # 风控收紧：逐张 0.5s 间隔
 
-        # ② 视频：清晰度选取 → 流式直下（心跳防看门狗误杀；Expires 签名即取即下 R8）
+        # ② 视频：清晰度选取 → 流式直下（心跳防看门狗误杀；Expires 签名即取即下 R8）。
+        # .part 中转同直链分支：失败半截留 .part 统一删，成品名文件与用户既有
+        # 完整视频不被触碰（连接层失败一个字节没写也按保留成品处理）。
         video_url = _wb_pick_video_url(mblog.get("page_info"))
         if video_url:
             vpath = os.path.join(dl_dir, f"UD_wb_{wid}.mp4")
+            vpart = vpath + ".part"
 
             def _vcb(done, tot):
                 if progress_callback is not None and tot:
@@ -3584,20 +3603,21 @@ def _wb_download(url, dl_dir, progress_callback=None, base_opts=None):
                         pass
 
             if _requests_download_retry(
-                    video_url, vpath,
+                    video_url, vpart,
                     {"User-Agent": _WB_UA_DESKTOP, "Referer": _WB_REFERER},
                     progress_cb=_vcb):
-                with open(vpath, "rb") as fh:
+                with open(vpart, "rb") as fh:
                     head = fh.read(12)
-                vsize = os.path.getsize(vpath)
+                vsize = os.path.getsize(vpart)
                 if head[4:8] != b"ftyp" or vsize < 100 * 1024:
                     _wb_log(f"video bad magic/size: {head[:8]!r} {vsize}B")
                     try:
-                        os.remove(vpath)
+                        os.remove(vpart)
                     except Exception:
                         pass
                     _wb_last_error = "视频响应不是有效 MP4 数据"
                 else:
+                    os.replace(vpart, vpath)  # 原子转正：成品名文件只在此处产生
                     files.append(vpath)
                     total += vsize
                     _wb_log(f"video: {vsize}B")
@@ -3609,6 +3629,11 @@ def _wb_download(url, dl_dir, progress_callback=None, base_opts=None):
             else:
                 _wb_log("video download failed (3 tries)")
                 _wb_last_error = "视频下载失败（网络重试耗尽）"
+                # 只删本次 .part，成品名文件（既有完整视频）保留
+                try:
+                    os.remove(vpart)
+                except Exception:
+                    pass
 
         # ③ 长文补充：isLongText → /statuses/extend（仅文案，不参与落盘，R11）
         if mblog.get("isLongText"):
