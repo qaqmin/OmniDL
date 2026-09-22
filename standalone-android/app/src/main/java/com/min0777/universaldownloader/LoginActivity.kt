@@ -98,6 +98,8 @@ class LoginActivity : AppCompatActivity() {
                     "xiaohongshu" -> "https://www.xiaohongshu.com/"
                     "douyin" -> "https://www.douyin.com/"
                     "yuanbao" -> "https://yuanbao.tencent.com/"
+                    // 微博 cookie 存 .weibo.com 域（SUB/SUBP 等），备份还原必须回主域
+                    "weibo" -> "https://weibo.com/"
                     else -> return false
                 }
                 CookieManager.getInstance().apply {

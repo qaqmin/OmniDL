@@ -3083,6 +3083,10 @@ _WB_UA_DESKTOP = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 
                   "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
 _WB_REFERER = "https://m.weibo.cn/"
 
+# _wb_fetch_bytes 内存上限（字节）：全量读内存仅限图片/直链小文件；视频直链必须
+# 走 _requests_download_retry 流式（心跳防看门狗误杀 + 防 OOM）
+_WB_FETCH_MAX_BYTES = 8 * 1024 * 1024
+
 # 微博最近一次失败原因（供 _wb_download / download_image 分流组用户友好文案；
 # 写读同源、成功清零，对齐 Pixiv _px_last_error 范式）
 _wb_last_error = ""
@@ -3152,8 +3156,8 @@ def _wb_extract_id(url):
     """微博单帖 URL → wid（mid/bid 统一归一为十进制 mid 串）；否则 None。
 
     覆盖形态（设计 §3.4）：m.weibo.cn/status|detail/{mid}、weibo.com|weibo.cn/{uid}/{bid或mid}、
-    t.cn/{code}（302 展开后递归判定）。bid 段限 9-20 字符（真实 bid 均为 9-10 位，
-    排除 /{uid}/profile、/home 等子页路径误判）；用户主页/话题/搜索等非单帖形态 → None。"""
+    t.cn/{code}（302 展开后递归判定）。bid 段 9-10 位（正则预筛 9-20 字符，换算前
+    再限 9-10 位，排除 /{uid}/profile、/home 等子页路径误判）；用户主页/话题/搜索等非单帖形态 → None。"""
     low = (url or "").lower()
     m = re.search(r'm\.weibo\.cn/(?:status|detail)/(\d{10,})', url)
     if m:
@@ -3163,6 +3167,10 @@ def _wb_extract_id(url):
         tail = m.group(2)
         if tail.isdigit():
             return tail
+        # bid 段 9-10 位校验（真实 bid 均 9-10 位）：更长的字母段是畸形/子页链接，
+        # 不进 base62 换算（防纯数字组误判出荒谬 mid）
+        if not (9 <= len(tail) <= 10):
+            return None
         try:
             return _wb_bid2mid(tail)
         except Exception:
@@ -3258,7 +3266,7 @@ def _wb_api_show(wid):
             _wb_last_error = f"HTTP {r.status_code}（微博接口请求失败）"
         _wb_log(f"show {wid} -> {r.status_code}")
         return None
-    text = r.text.lstrip()
+    text = r.text.lstrip("\ufeff").lstrip()
     if not text.startswith("{"):
         _wb_last_error = "微博返回了网页而非数据（访客校验拦截），请稍后再试"
         _wb_log(f"show {wid}: non-JSON body ({len(text)}B)")
@@ -3313,12 +3321,13 @@ def _wb_fetch_bytes(url, referer=_WB_REFERER):
     防 Visitor System/风控 HTML 假产物（200 + HTML 陷阱，R5）。
     sinaimg.cn 与 weibocdn.com 无 Referer 一律 403（实测矩阵 §3.3）。
     失败写 _wb_last_error 并返回 None。视频大文件请走 _requests_download_retry 流式
-    （心跳防看门狗误杀），本函数面向图片/直链小文件。"""
+    （心跳防看门狗误杀），本函数面向图片/直链小文件：stream 流式读入，超
+    _WB_FETCH_MAX_BYTES（Content-Length 预检 + 累计双保险）即拒绝，防大文件 OOM。"""
     global _wb_last_error
     import requests as _req
     headers = {"User-Agent": _WB_UA_DESKTOP, "Referer": referer}
     try:
-        r = _req.get(url, headers=headers, timeout=60)
+        r = _req.get(url, headers=headers, timeout=60, stream=True)
     except Exception as e:
         _wb_last_error = f"网络请求失败：{type(e).__name__}"
         _wb_log(f"fetch {url[:80]} exception: {type(e).__name__}")
@@ -3332,11 +3341,26 @@ def _wb_fetch_bytes(url, referer=_WB_REFERER):
             _wb_last_error = f"HTTP {r.status_code}（下载失败）"
         _wb_log(f"fetch {url[:80]} -> {r.status_code}")
         return None
-    data = r.content
+    total = int(r.headers.get("content-length", 0) or 0)
+    if total > _WB_FETCH_MAX_BYTES:
+        _wb_last_error = f"文件过大（{round(total / (1024 * 1024), 1)}MB），超出直接下载上限"
+        _wb_log(f"fetch oversize: {total}B")
+        r.close()
+        return None
+    chunks, got = [], 0
+    for chunk in r.iter_content(1 << 16):
+        chunks.append(chunk)
+        got += len(chunk)
+        if got > _WB_FETCH_MAX_BYTES:
+            _wb_last_error = f"文件超过 {round(_WB_FETCH_MAX_BYTES / (1024 * 1024))}MB 上限"
+            _wb_log(f"fetch over cap while streaming: {got}B")
+            r.close()
+            return None
+    data = b"".join(chunks)
     ok = (data[:2] == b"\xff\xd8" or data[:8] == b"\x89PNG\r\n\x1a\n"
           or data[:4] == b"GIF8" or data[:4] == b"RIFF"
           or data[4:8] == b"ftyp")
-    if not ok or len(data) < 1024:
+    if not ok or len(data) < 256:
         _wb_last_error = "响应内容不是有效图片/视频数据"
         _wb_log(f"bad magic/size: {data[:8]!r}")
         return None
@@ -3375,12 +3399,63 @@ def _wb_download(url, dl_dir, progress_callback=None, base_opts=None):
     import time as _time
 
     _wb_log(f"enter: url={url[:80]}")
+    _wb_last_error = ""  # 入口清零：防上次失败残值漏进本次归因（串味）
     wid = _wb_extract_id(url)
     if not wid and "t.cn/" in url.lower():
         # t.cn 展开后落点非单帖形态（R12：短链可能复用成非微博落地页）→ 不硬下
         return _safe_json({"success": False, "error": "微博短链落点不是可下载的单帖内容"})
     if not wid:
         if "sinaimg.cn" in url or "weibocdn.com" in url:
+            # 视频直链（.mp4，带 Expires 签名即取即下）：流式落盘。_wb_fetch_bytes
+            # 全量读内存且无 progress 回调 → downloadVideo 看门狗 120s 无心跳判停滞
+            # 误杀（PythonBridge stallS=120）+ 大文件 OOM 面；与 show 主路径视频段
+            # 同款 _requests_download_retry（Referer + 心跳 + 重试 + 断点续传）。
+            if re.search(r"\.mp4([?#]|$)", url, re.IGNORECASE):
+                _vpath = os.path.join(dl_dir, "UD_wb_direct.mp4")
+
+                def _dcb(done, tot):
+                    if progress_callback is not None and tot:
+                        try:
+                            progress_callback(min(99, int(100 * done / tot)), "下载中")
+                        except Exception:
+                            pass
+
+                if _requests_download_retry(
+                        url, _vpath,
+                        {"User-Agent": _WB_UA_DESKTOP, "Referer": _WB_REFERER},
+                        progress_cb=_dcb):
+                    with open(_vpath, "rb") as fh:
+                        _vhead = fh.read(12)
+                    _vsize = os.path.getsize(_vpath)
+                    if _vhead[4:8] != b"ftyp" or _vsize < 100 * 1024:
+                        _wb_log(f"direct video bad magic/size: {_vhead[:8]!r} {_vsize}B")
+                        try:
+                            os.remove(_vpath)
+                        except Exception:
+                            pass
+                        _wb_last_error = "视频响应不是有效 MP4 数据"
+                        return _safe_json({
+                            "success": False,
+                            "error": "微博直链下载失败：" + _wb_last_error,
+                        })
+                    _wb_last_error = ""  # 成功即清零
+                    _wb_log(f"direct video: {os.path.basename(_vpath)} {_vsize}B")
+                    return _safe_json({
+                        "success": True,
+                        "files": [_vpath],
+                        "filename": os.path.basename(_vpath),
+                        "path": _vpath,
+                        "needs_remux": False,
+                        "size_mb": round(_vsize / (1024 * 1024), 2),
+                        "platform": "weibo",
+                        "title": os.path.basename(_vpath),
+                    })
+                _wb_log("direct video download failed (3 tries)")
+                return _safe_json({
+                    "success": False,
+                    "error": "微博直链下载失败：" + (_wb_last_error or "视频下载失败（网络重试耗尽）"),
+                })
+            # 图片直链：_wb_fetch_bytes（小文件，内存上限 _WB_FETCH_MAX_BYTES）
             data = _wb_fetch_bytes(url)
             if not data:
                 return _safe_json({
@@ -3414,6 +3489,7 @@ def _wb_download(url, dl_dir, progress_callback=None, base_opts=None):
                 "title": os.path.basename(fp),
             })
         _wb_log("weibo id not found")
+        _wb_last_error = "未识别到微博单帖链接（非单帖形态交上层降级链处理）"
         return None
 
     try:
@@ -3507,7 +3583,7 @@ def _wb_download(url, dl_dir, progress_callback=None, base_opts=None):
                             pass
             else:
                 _wb_log("video download failed (3 tries)")
-                _wb_last_error = _wb_last_error or "视频下载失败（网络重试耗尽）"
+                _wb_last_error = "视频下载失败（网络重试耗尽）"
 
         # ③ 长文补充：isLongText → /statuses/extend（仅文案，不参与落盘，R11）
         if mblog.get("isLongText"):
@@ -3535,6 +3611,7 @@ def _wb_download(url, dl_dir, progress_callback=None, base_opts=None):
         })
     except Exception as e:
         _wb_log(f"failed: {type(e).__name__}: {str(e)[:160]}")
+        _wb_last_error = f"微博下载内部异常：{type(e).__name__}"
         return None
 
 
@@ -3779,7 +3856,11 @@ def analyze_url(url):
         # 微博特殊处理：识别阶段不跑 yt-dlp/不调微博 API（WeiboIE 访客高频失败 →
         # btnDownload 永不 enable → 下载阶段专管线死锁不可达）。识别只确认链接形态
         # 即放行，真实解析留给下载阶段 _wb_download。与 YouTube/Instagram 同款范式。
-        if "weibo.com" in domain or "weibo.cn" in domain:
+        # t.cn 短链与 weibo 同批放行（域名表/detect/download_video 均已含 t.cn，
+        # analyze 漏列即 R4 识别死锁同型：t.cn 落 yt-dlp WeiboIE 访客高频必败 →
+        # btnDownload 永不 enable）。展开失败/落点非单帖 → fall through yt-dlp，
+        # 失败由上层友好提示；不在识别阶段二次展开，防识别超时。
+        if ("weibo.com" in domain or "weibo.cn" in domain or "t.cn" in domain):
             wid = _wb_extract_id(url)  # 可能触发 1 次 t.cn 302 展开（纯 302，无风控）
             if wid:
                 return _safe_json({
@@ -3892,23 +3973,28 @@ def analyze_url(url):
                 "ext": "mp4",
             })
 
-        with YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(url, download=False)
-
-        return _safe_json({
-            "success": True,
-            "title": str(info.get("title", ""))[:200],
-            "duration": info.get("duration", 0),
-            "uploader": str(info.get("uploader", "")),
-            "thumbnail": str(info.get("thumbnail", "")),
-            "formats_count": len(info.get("formats", [])),
-            "ext": str(info.get("ext", "mp4")),
-        })
+        return _analyze_ytdlp(url, opts)
 
     except ImportError as e:
         return _safe_json({"success": False, "error": f"yt-dlp 未安装: {e}", "is_image": is_image_url(url)})
     except Exception as e:
         return _safe_json({"success": False, "error": str(e)[:300], "is_image": is_image_url(url)})
+
+def _analyze_ytdlp(url, opts):
+    """analyze_url 的 yt-dlp 尾段（函数包装：可被测试整体桩掉，防 fall-through 触网）。"""
+    from yt_dlp import YoutubeDL
+    with YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(url, download=False)
+
+    return _safe_json({
+        "success": True,
+        "title": str(info.get("title", ""))[:200],
+        "duration": info.get("duration", 0),
+        "uploader": str(info.get("uploader", "")),
+        "thumbnail": str(info.get("thumbnail", "")),
+        "formats_count": len(info.get("formats", [])),
+        "ext": str(info.get("ext", "mp4")),
+    })
 
 
 def _has_ffmpeg():

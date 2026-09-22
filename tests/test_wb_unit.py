@@ -145,6 +145,146 @@ def test_analyze_passthrough():
     print("analyze passthrough OK")
 
 
+# t.cn fall-through 用例的 yt-dlp 真桩（函数包装：analyze 尾段可选调用）
+_REAL_YTDLP = downloader._analyze_ytdlp
+
+
+def test_analyze_tcn_release():
+    # P1-1：t.cn 短链 analyze 放行（漏列即识别死锁 R4 同型）。打桩计数证明走的是
+    # 本分支（而非 yt-dlp fall-through 假绿）
+    saved_show, saved_expand = downloader._wb_api_show, downloader._wb_expand_short
+    calls = {"expand": 0, "show": 0}
+
+    def _boom(*a, **k):
+        raise AssertionError("analyze_url must not call weibo API/network")
+
+    def fake_expand(url, max_hops=2):
+        calls["expand"] += 1
+        return f"https://weibo.com/2803301701/{BID}"
+
+    downloader._wb_api_show = _boom
+    downloader._wb_expand_short = fake_expand
+    downloader._analyze_ytdlp = _boom
+    try:
+        a = json.loads(downloader.analyze_url("https://t.cn/RiqoY4sQ5"))
+        assert a.get("success") and a["title"] == f"wb_{WID}", a
+        assert calls["expand"] == 1, calls  # 打桩计数：确实走了 t.cn 放行分支
+        # 展开失败（落点原样）→ fall through yt-dlp，不伪造放行。
+        # yt-dlp 顶部打桩：fall-through 硬失败绝不触网
+        downloader._wb_expand_short = lambda url, max_hops=2: url
+        downloader._analyze_ytdlp = _boom
+        a2 = json.loads(downloader.analyze_url("https://t.cn/RiqoY4sQ5"))
+        assert not a2.get("success"), a2
+    finally:
+        downloader._wb_api_show = saved_show
+        downloader._wb_expand_short = saved_expand
+        downloader._analyze_ytdlp = _REAL_YTDLP
+    print("analyze t.cn release OK")
+
+
+def test_fetch_oversize_cap():
+    # P2-1b：_wb_fetch_bytes 内存上限——Content-Length 预检拒绝 + 累计超限拒绝
+    class _Resp:
+        def __init__(self, content=None, status=200, headers=None, chunks=None):
+            self.content = content or b""
+            self.status_code = status
+            self.text = ""
+            self.headers = headers or {}
+            self._chunks = chunks or []
+
+        def iter_content(self, n):
+            return iter(self._chunks)
+
+        def close(self):
+            pass
+
+    class _Req:
+        def __init__(self, resp):
+            self.resp = resp
+            self.calls = []
+
+        def get(self, url, **k):
+            self.calls.append(k)
+            return self.resp
+
+    big = 9 * 1024 * 1024
+    fake = _Req(_Resp(headers={"content-length": str(big)}))
+    real_requests = sys.modules.get("requests")
+    try:
+        sys.modules["requests"] = types.SimpleNamespace(get=fake.get)
+        assert downloader._wb_fetch_bytes("https://wx3.sinaimg.cn/large/a.jpg") is None
+        assert "过大" in downloader._wb_last_error, downloader._wb_last_error
+        # 签名流式路径（Content-Length 缺失/为 0）累计超限同样拒绝
+        fake2 = _Req(_Resp(chunks=[b"\xff\xd8" + b"y" * (6 * 1024 * 1024)] * 2))
+        sys.modules["requests"] = types.SimpleNamespace(get=fake2.get)
+        assert downloader._wb_fetch_bytes("https://wx3.sinaimg.cn/large/a.jpg") is None
+        assert "上限" in downloader._wb_last_error, downloader._wb_last_error
+        # 上限内正常放行（stream=True 调用签名校验）
+        fake3 = _Req(_Resp(chunks=[b"\xff\xd8" + b"y" * 4096]))
+        sys.modules["requests"] = types.SimpleNamespace(get=fake3.get)
+        assert downloader._wb_fetch_bytes("https://wx3.sinaimg.cn/large/a.jpg") is not None
+        assert fake3.calls and fake3.calls[0].get("stream") is True
+    finally:
+        if real_requests is not None:
+            sys.modules["requests"] = real_requests
+    print("fetch oversize cap OK")
+
+
+def test_direct_video_streaming():
+    # P1-2：weibocdn .mp4 直链 → _requests_download_retry 流式（Referer+心跳），
+    # 不再全量内存下载；fetch_bytes 禁用于 mp4 直链路径
+    tmp = tempfile.mkdtemp(prefix="wb_ut2_")
+    saved_fetch = downloader._wb_fetch_bytes
+    saved_retry = downloader._requests_download_retry
+    got = {"fetch": 0, "retry": 0, "cb": 0}
+    try:
+        def _boom_fetch(*a, **k):
+            got["fetch"] += 1
+            raise AssertionError("direct mp4 must not use _wb_fetch_bytes")
+
+        def fake_retry(url, filepath, headers, tries=3, progress_cb=None, resume=True):
+            got["retry"] += 1
+            got["url"] = url
+            got["referer"] = headers.get("Referer")
+            with open(filepath, "wb") as f:
+                f.write(b"\x00\x00\x00\x18ftypmp42" + b"x" * 204800)
+            progress_cb(102400, 204800)  # 模拟心跳
+            progress_cb(204800, 204800)
+            return True
+
+        downloader._wb_fetch_bytes = _boom_fetch
+        downloader._requests_download_retry = fake_retry
+        r = json.loads(downloader._wb_download(
+            "https://f.video.weibocdn.com/o0/xyz.mp4?Expires=1&ssig=abc", tmp))
+        assert r["success"] and r["filename"] == "UD_wb_direct.mp4", r
+        assert got["retry"] == 1 and got["fetch"] == 0, got
+        assert got["referer"] == "https://m.weibo.cn/", got
+        assert downloader._wb_last_error == "", downloader._wb_last_error  # 成功清零
+
+        # 下载器失败 → error JSON 带 fallback 归因，不落 None
+        downloader._requests_download_retry = lambda *a, **k: False
+        r2 = json.loads(downloader._wb_download(
+            "https://f.video.weibocdn.com/o0/xyz.mp4", tmp))
+        assert r2["success"] is False and "微博直链下载失败" in r2["error"], r2
+
+        # 下载成功但响应是 HTML 假产物（魔数不符）→ 删档 + 归因 + 不进 files
+        def fake_bad(url, filepath, headers, tries=3, progress_cb=None, resume=True):
+            with open(filepath, "wb") as f:
+                f.write(b"<html>Sina Visitor System</html>" + b"z" * 204800)
+            return True
+
+        downloader._requests_download_retry = fake_bad
+        r3 = json.loads(downloader._wb_download(
+            "https://f.video.weibocdn.com/o0/xyz.mp4", tmp))
+        assert r3["success"] is False and "MP4" in r3["error"], r3
+        assert not os.path.exists(os.path.join(tmp, "UD_wb_direct.mp4")), "bad file must be removed"
+    finally:
+        downloader._wb_fetch_bytes = saved_fetch
+        downloader._requests_download_retry = saved_retry
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("direct video streaming OK")
+
+
 def test_download_contract():
     # 行为级：桩掉 API/网络层，走真 _wb_download，断言返回契约
     tmp = tempfile.mkdtemp(prefix="wb_ut_")
@@ -219,15 +359,23 @@ def test_download_contract():
 def test_fetch_bytes_magic():
     # 三态桩测试：jpeg 放行 / HTML 假产物拒绝（R5）/ 过小拒绝
     class _Resp:
-        def __init__(self, content, status=200):
+        def __init__(self, content, status=200, headers=None):
             self.content = content
             self.status_code = status
             self.text = ""
+            self.headers = headers or {}
+
+        def iter_content(self, n):
+            return iter([self.content])
+
+        def close(self):
+            pass
 
     real_requests = sys.modules.get("requests")
     try:
+        # 512B：过下限断言，且低于旧 1024B 阈值（证明阈值已降至 256B，P3-3）
         sys.modules["requests"] = types.SimpleNamespace(
-            get=lambda *a, **k: _Resp(b"\xff\xd8" + b"y" * 2048))
+            get=lambda *a, **k: _Resp(b"\xff\xd8" + b"y" * 512))
         assert downloader._wb_fetch_bytes("https://wx3.sinaimg.cn/large/a.jpg") is not None
 
         sys.modules["requests"] = types.SimpleNamespace(
@@ -237,6 +385,14 @@ def test_fetch_bytes_magic():
         sys.modules["requests"] = types.SimpleNamespace(
             get=lambda *a, **k: _Resp(b"\xff\xd8tiny"))
         assert downloader._wb_fetch_bytes("https://wx3.sinaimg.cn/large/a.jpg") is None
+
+        # 阈值边界：255B 拒 / 256B 收（P3-3）
+        sys.modules["requests"] = types.SimpleNamespace(
+            get=lambda *a, **k: _Resp(b"\xff\xd8" + b"y" * 253))
+        assert downloader._wb_fetch_bytes("https://wx3.sinaimg.cn/large/a.jpg") is None
+        sys.modules["requests"] = types.SimpleNamespace(
+            get=lambda *a, **k: _Resp(b"\xff\xd8" + b"y" * 254))
+        assert downloader._wb_fetch_bytes("https://wx3.sinaimg.cn/large/a.jpg") is not None
 
         # 403 → _wb_last_error 带真实状态码归因
         sys.modules["requests"] = types.SimpleNamespace(
@@ -277,6 +433,9 @@ if __name__ == "__main__":
     test_normalize()
     test_detect_routing()
     test_analyze_passthrough()
+    test_analyze_tcn_release()
+    test_fetch_oversize_cap()
+    test_direct_video_streaming()
     test_download_contract()
     test_fetch_bytes_magic()
     test_no_polling_config()
