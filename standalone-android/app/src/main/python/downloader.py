@@ -1598,6 +1598,24 @@ def normalize_url(url):
         # ③ 其他微博形态（主页/话题/搜索等）透传
         return url
 
+    # 贴吧：/f?kz={tid} → /p/{tid} 归一；/p/{tid} 剥追踪参数。
+    # 保留 pn（用户指定页）与 pid（定位楼层）；tiebapic/imgsrc/tb-video 直链
+    # 原样透传——query 里有 tbpicau/tbau token（设计 §4 #2），任何环节禁止剥 query。
+    if "tieba.baidu.com" in netloc:
+        m = re.search(r'[?&]kz=(\d{6,20})', url)
+        if m:
+            return f"https://tieba.baidu.com/p/{m.group(1)}"
+        m = re.search(r'tieba\.baidu\.com/p/(\d{6,20})', url)
+        if m:
+            keep = []
+            for key in ("pn", "pid", "see_lz"):
+                mm = re.search(rf'[?&]{key}=(\d+)', url)
+                if mm:
+                    keep.append(f"{key}={mm.group(1)}")
+            base = f"https://tieba.baidu.com/p/{m.group(1)}"
+            return base + ("?" + "&".join(keep) if keep else "")
+        return url  # 吧列表 /f?kw= 等透传（analyze 明确报不支持）
+
     return url
 
 
@@ -3672,6 +3690,520 @@ def _wb_download(url, dl_dir, progress_callback=None, base_opts=None):
         return None
 
 
+# ========== 贴吧专属管线（客户端 JSON 协议） ==========
+# 接口选型（docs/design_tieba.md §1 实测）：A 线 c.tieba.baidu.com/c/f/pb/page
+# （FormUrlEncoded + sign=md5(排序 k=v 拼接+"tiebaclient!!!")，实测去 sign→110001），
+# 零 cookie 可用；web 路线全 403（百度安全验证）、protobuf 重写无收益，均不采用。
+# 三条实测红线（§2.3/§3，PC 逐字节复现）：
+# ① 图片 origin_src 的 ?tbpicau= token 必须保留、host 不得改写——否则 200 + 3.8–4.3KB
+#   合法 JPEG 占位图（魔数 ffd8ffe0 完全通过）→ 仅验魔数不够，必须叠加
+#   响应字节数 >= origin_size*0.9 的尺寸校验（实测占位图 4262/3802B vs 原图 1512454B）；
+# ② 视频（type=5）只有带 tbau token 的 link 可下（去 query/vhsrc 均 401），token 日期
+#   绑定 → 解析后立即下载，不缓存不跨任务复用；
+# ③ 服务端 page 元数据不可信（PC 实测 total_page 随 rn 漂移、pn=1 谎报 has_more=0，
+#   floor 的 total_page=1 但 pn=2 仍有数据）→ 终止条件以「无新增 id」为首要，
+#   空列表兜底，最大页数封顶。
+# 风控收紧（对齐 IG/Pixiv/微博已落地策略）：串行 + 逐张 sleep(0.3)，失败即 return
+# None / error JSON，不并发轰炸；视频 .part 中转 + os.replace 原子转正（微博返工同款）。
+
+_TB_UA = "bdtb for Android 12.25.1.0"
+_TB_SECRET = "tiebaclient!!!"
+_TB_API_BASE = "https://c.tieba.baidu.com"
+
+# 贴吧最近一次失败原因（写读同源、成功清零，对齐 _px_last_error/_wb_last_error 范式）
+_tb_last_error = ""
+
+
+def _tb_log(msg):
+    try:
+        print(f"[tieba] {msg}", flush=True)
+    except Exception:
+        pass
+
+
+def _tb_sign(params):
+    """贴吧客户端协议签名：参数按 key 排序后 k=v 直接拼接（无分隔符），
+    md5(拼接串 + 'tiebaclient!!!')。与 TiebaLite SortAndSignInterceptor 口径一致，
+    PC 实测被服务端接受（去掉 sign → error_code=110001，单测覆盖）。"""
+    import hashlib as _hashlib
+    raw = "".join(f"{k}={params[k]}" for k in sorted(params))
+    return _hashlib.md5((raw + _TB_SECRET).encode()).hexdigest()
+
+
+def _tb_common_params(extra=None):
+    """公共参数（设计 §1.3 实测最小可用集合；BDUSS 留空——公开贴全接口免登录）。
+    字段名以 TiebaLite HttpConstant.kt / ProtobufRequest 为准。"""
+    import time as _time
+    ms = int(_time.time() * 1000)
+    p = {
+        "_client_id": f"wappc_{ms}_{ms % 100000}",
+        "_client_type": "2", "_os_version": "33", "model": "M2012K11AC",
+        "net_type": "1", "_phone_imei": "", "timestamp": str(ms),
+        "active_timestamp": str(ms // 1000),
+        "android_id": "YmR0Yi10ZXN0LXByb3Zl", "baiduid": "0" * 32,
+        "brand": "google", "cmode": "1", "cuid": "bdtbtestprove01",
+        "cuid_galaxy2": "bdtbtestprove01", "cuid_gid": "", "c3_aid": "A00-",
+        "event_day": _time.strftime("%Y%m%d"), "extra": "",
+        "first_install_time": str(ms), "framework_ver": "3340042",
+        "from": "tieba", "is_teenager": "0", "last_update_time": str(ms),
+        "mac": "02:00:00:00:00:00", "sample_id": "1", "sdk_ver": "2.34.0",
+        "start_scheme": "", "start_type": "1", "swan_game_ver": "1038000",
+        "_client_version": "12.25.1.0", "oaid": "",
+    }
+    if extra:
+        p.update(extra)
+    p["sign"] = _tb_sign(p)
+    return p
+
+
+def _tb_api(path, extra, allow_retry=True):
+    """统一 API getter：POST FormUrlEncoded（公共参数 + sign）→ JSON dict。
+    错误码映射（设计 §2.2 实测）：350008=贴已删除，4=贴不存在/可能已删除，
+    110001=签名错误（自检信号），404 类=楼中楼 pid 不存在。失败返回 None。
+    allow_retry=False 供 401 重取元数据的单次重试用（防递归放大）。"""
+    global _tb_last_error
+    import requests as _req
+    data = _tb_common_params(extra)
+    headers = {"User-Agent": _TB_UA, "Content-Type": "application/x-www-form-urlencoded",
+               "Cookie": "ka=open"}
+    try:
+        r = _req.post(f"{_TB_API_BASE}{path}", data=data, headers=headers, timeout=20)
+    except Exception as e:
+        _tb_last_error = f"网络请求失败：{type(e).__name__}"
+        _tb_log(f"api {path} exception: {type(e).__name__}")
+        return None
+    if r.status_code != 200:
+        if r.status_code == 403:
+            _tb_last_error = "403 百度安全验证拦截，请稍后再试"
+        else:
+            _tb_last_error = f"HTTP {r.status_code}（贴吧接口请求失败）"
+        _tb_log(f"api {path} -> {r.status_code}")
+        return None
+    try:
+        j = r.json()
+    except Exception:
+        _tb_last_error = "贴吧接口返回无法解析的数据"
+        return None
+    ec = j.get("error_code")
+    if ec != 0:
+        if ec == 110001 and allow_retry:
+            # 签名被拒：时间戳参数跨秒边界时可能过期——刷新公共参数重试一次
+            _tb_log(f"api {path} sign rejected, retrying once with fresh params")
+            return _tb_api(path, extra, allow_retry=False)
+        _tb_last_error = {
+            350008: "该贴已被删除",
+            4: "贴子不存在或可能已删除",
+            110001: "贴吧签名校验失败（程序缺陷，请反馈日志）",
+        }.get(ec) or f"贴吧接口错误（error_code={ec}）：{str(j.get('error_msg') or '')[:80]}"
+        _tb_log(f"api {path} error_code={ec}")
+        return None
+    _tb_last_error = ""  # 成功即清零
+    return j
+
+
+def _tb_extract_id(url):
+    """贴吧单贴 URL → tid（十进制串）；否则 None。
+    覆盖：tieba.baidu.com/p/{tid}（含 share/frs 等追踪参数路径）、
+    tieba.baidu.com/f?kz={tid}、m.tieba.baidu.com/mo/q/m?kz={tid}。
+    /f?kw=（吧列表）等非单贴形态 → None（由 analyze 明确报不支持，不静默）。"""
+    if not url:
+        return None
+    m = re.search(r'tieba\.baidu\.com/p/(\d{6,20})', url)
+    if m:
+        return m.group(1)
+    m = re.search(r'[?&]kz=(\d{6,20})', url)
+    if m:
+        return m.group(1)
+    return None
+
+
+def _tb_is_direct_media(url):
+    """tiebapic/imgsrc 图片直链 / tb-video 视频直链判定（用户复制直链场景）。
+    直链的 query 里带 token，外层任何环节禁止剥 query。"""
+    low = (url or "").lower()
+    if "tiebapic.baidu.com" in low or "imgsrc.baidu.com" in low:
+        return "image"
+    if "tb-video.bdstatic.com" in low:
+        return "video"
+    return None
+
+
+def _tb_fetch_bytes(url, expected_size=0, min_bytes=8192):
+    """图片二进制下载 + 魔数校验 + 尺寸门（设计 §2.3 红线：占位图是合法 JPEG，
+    仅验魔数抓不到）：
+    - 魔数：JPEG/PNG/GIF/WEBP 任一；
+    - 尺寸门：expected_size（origin_size）已知时要求 >= expected_size*0.9；
+      未知时要求 >= min_bytes（8KB——实测占位图 3.8–4.3KB，8KB 下限可拦）。
+    - URL 原样使用（含 query token），不改 host、不去参数。
+    校验失败报错不落盘，返回 None 并写 _tb_last_error。"""
+    global _tb_last_error
+    import requests as _req
+    headers = {"User-Agent": _TB_UA}
+    try:
+        r = _req.get(url, headers=headers, timeout=60)
+    except Exception as e:
+        _tb_last_error = f"网络请求失败：{type(e).__name__}"
+        _tb_log(f"fetch {url[:80]} exception: {type(e).__name__}")
+        return None
+    if r.status_code != 200:
+        if r.status_code == 403:
+            _tb_last_error = "403 资源被拦截（token 失效或触发风控）"
+        else:
+            _tb_last_error = f"HTTP {r.status_code}（图片下载失败）"
+        _tb_log(f"fetch {url[:80]} -> {r.status_code}")
+        return None
+    data = r.content
+    ok_magic = (data[:2] == b"\xff\xd8" or data[:8] == b"\x89PNG\r\n\x1a\n"
+                or data[:4] == b"GIF8" or data[:4] == b"RIFF")
+    if not ok_magic:
+        _tb_last_error = "响应内容不是有效图片数据"
+        _tb_log(f"bad magic: {data[:8]!r}")
+        return None
+    if expected_size and len(data) < expected_size * 0.9:
+        _tb_last_error = "图片疑似占位图（尺寸校验失败）"
+        _tb_log(f"size gate: got {len(data)}B expect >={int(expected_size * 0.9)}B (origin {expected_size}B)")
+        return None
+    if not expected_size and len(data) < min_bytes:
+        _tb_last_error = "图片疑似占位图（尺寸异常过小）"
+        _tb_log(f"size gate: got {len(data)}B < min {min_bytes}B")
+        return None
+    _tb_last_error = ""  # 成功即清零
+    return data
+
+
+def _tb_pick_image_url(content_item):
+    """图片字段优先级（设计 §2.3）：origin_src → big_cdn_src → cdn_src → src。
+    返回 (url, origin_size)；无可用字段返回 (None, 0)。"""
+    for k in ("origin_src", "big_cdn_src", "cdn_src", "src"):
+        u = content_item.get(k)
+        if u:
+            return u, int(content_item.get("origin_size") or 0)
+    return None, 0
+
+
+def _tb_pick_video_url(content_item):
+    """视频（type=5）直链：只有 link（带 tbau token 的转码版）可下（设计 §3 实测：
+    去 query 401、vhsrc 401、播放页 JS 壳）。返回 link 或 None。"""
+    return content_item.get("link") or None
+
+
+def _tb_ext_from_magic(data):
+    """魔数 → 扩展名（jpg/png/gif/webp）。"""
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "png"
+    if data[:4] == b"GIF8":
+        return "gif"
+    if data[:4] == b"RIFF":
+        return "webp"
+    return "jpg"
+
+
+def _tb_collect_posts(url, tid, max_pages=50):
+    """主贴楼层数据收集：/c/f/pb/page 逐页（rn=30），楼中楼并入。
+    终止条件（设计 §2.2 + PC 实测强化）：has_more/total_page 均不可信
+    （pn=1 谎报 has_more=0、total_page 随 rn 漂移）→ 唯一可靠终止条件是
+    「本页无新增 id」，空列表兜底，max_pages 封顶。
+    返回 post dict 列表（按楼层序，已去重）。"""
+    global _tb_last_error
+    import time as _time
+    seen = set()
+    posts = []
+    for pn in range(1, max_pages + 1):
+        j = _tb_api("/c/f/pb/page", {"kz": tid, "pn": str(pn), "rn": "30", "lz": "0",
+                                     "with_floor": "1", "floor_rn": "10", "r": "1"})
+        if j is None:
+            # 已删除/不存在等业务错误：首页直接失败，翻页中途失败用已有产出继续
+            if pn == 1:
+                return None
+            _tb_log(f"page {pn} failed mid-scan: {_tb_last_error[:60]}")
+            break
+        page_posts = j.get("post_list") or []
+        new_ids = [p.get("id") for p in page_posts if p.get("id") not in seen]
+        if not new_ids:
+            break  # 无新增 = 到尾（首要且唯一的可靠终止条件）
+        seen.update(new_ids)
+        posts.extend(p for p in page_posts if p.get("id") in new_ids)
+        _tb_log(f"page {pn}: +{len(new_ids)} (total {len(posts)}, "
+                f"has_more={(j.get('page') or {}).get('has_more')}, "
+                f"total_page={(j.get('page') or {}).get('total_page')})")
+        # has_more/total_page 均不作为终止依据（PC 实测：rn=10 pn=1 谎报 has_more=0
+        # 但 total_page=32，rn=30 报 11 页——完全不可信）。仅靠无新增 id 终止，
+        # 代价是贴尾多一次空页请求（0.3s 间隔内，换确定性）。
+        if pn < max_pages:
+            _time.sleep(0.3)  # 频率收紧：页间 0.3s（R4）
+    if not posts:
+        _tb_log("no posts collected")
+        return None
+    return posts
+
+
+def _tb_iter_content_images(posts):
+    """遍历主楼 + 楼中楼（sub_post_list 是 {sub_post_list:[…], pid} 的 dict 包裹，
+    PC 实测）的 content，产出 (楼层标签, content_item, 图或视频) 序列。
+    只产出 type=3（图片）与 type=5（视频）项。"""
+    for post in posts:
+        for c in (post.get("content") or []):
+            t = c.get("type")
+            if t == 3:
+                yield f"p{post.get('id')}", c, "image"
+            elif t == 5:
+                yield f"p{post.get('id')}", c, "video"
+        spl = post.get("sub_post_list")
+        subs = spl.get("sub_post_list") if isinstance(spl, dict) else spl
+        for sub in (subs or []):
+            if not isinstance(sub, dict):
+                continue
+            for c in (sub.get("content") or []):
+                t = c.get("type")
+                if t == 3:
+                    yield f"p{post.get('id')}-s{sub.get('pid') or sub.get('id')}", c, "image"
+                elif t == 5:
+                    yield f"p{post.get('id')}-s{sub.get('pid') or sub.get('id')}", c, "video"
+
+
+def _tb_download(url, dl_dir, progress_callback=None, base_opts=None):
+    """贴吧主入口（设计 §2/§3/§4）：tid/直链识别 → /c/f/pb/page 逐页收集 →
+    图片（token 保留 + 尺寸门）与视频（link 现取现用 + .part 原子转正）统一落盘
+    → _safe_json 契约（files 数组多文件）。
+
+    - 图片直链（tiebapic/imgsrc）：expected_size 未知 → 走 8KB 下限 + 魔数门。
+    - 视频直链（tb-video）：用户提供带 token 的完整 link 才可下（去 query 401），
+      .part 中转 + os.replace 原子转正，失败不触碰成品名文件（微博返工同款）。
+    - 失败：返回 success=false error JSON（短路，不透传通用提取器——status 页是
+      403 风控墙，透传必产假产物）；非单贴形态返回 None 交上层。
+    """
+    global _tb_last_error
+    import time as _time
+
+    _tb_log(f"enter: url={url[:80]}")
+
+    # 直链分支：图片 / 视频（用户复制直链场景）
+    direct = _tb_is_direct_media(url)
+    if direct == "image":
+        data = _tb_fetch_bytes(url)
+        if not data:
+            return _safe_json({
+                "success": False,
+                "error": "贴吧直链下载失败：" + (_tb_last_error or "token 失效或资源受限"),
+            })
+        fp = os.path.join(dl_dir, f"UD_tieba_{hashlib.md5(url.encode()).hexdigest()[:10]}.{_tb_ext_from_magic(data)}")
+        with open(fp, "wb") as fh:
+            fh.write(data)
+        _tb_log(f"direct image: {os.path.basename(fp)} {len(data)}B")
+        return _safe_json({
+            "success": True, "files": [fp], "filename": os.path.basename(fp),
+            "path": fp, "needs_remux": False,
+            "size_mb": round(len(data) / (1024 * 1024), 2),
+            "platform": "tieba", "title": os.path.basename(fp),
+        })
+    if direct == "video":
+        # token 现取现用（tbau 日期绑定，R2）：立即下载不缓存
+        name = "UD_tieba_v" + hashlib.md5(url.encode()).hexdigest()[:10] + ".mp4"
+        vpath = os.path.join(dl_dir, name)
+        part = vpath + ".part"
+
+        def _dcb(done, tot):
+            if progress_callback is not None and tot:
+                try:
+                    progress_callback(min(99, int(100 * done / tot)), "下载中")
+                except Exception:
+                    pass
+
+        if _requests_download_retry(url, part, {"User-Agent": _TB_UA}, progress_cb=_dcb):
+            with open(part, "rb") as fh:
+                head = fh.read(12)
+            vsize = os.path.getsize(part)
+            if head[4:8] != b"ftyp" or vsize < 100 * 1024:
+                _tb_log(f"direct video bad magic/size: {head[:8]!r} {vsize}B")
+                try:
+                    os.remove(part)
+                except Exception:
+                    pass
+                return _safe_json({
+                    "success": False,
+                    "error": "贴吧视频直链下载失败：响应不是有效 MP4（token 可能失效，请重新分享链接）",
+                })
+            os.replace(part, vpath)  # 原子转正：成品名文件只在此处产生
+            _tb_log(f"direct video: {name} {vsize}B")
+            return _safe_json({
+                "success": True, "files": [vpath], "filename": name,
+                "path": vpath, "needs_remux": False,
+                "size_mb": round(vsize / (1024 * 1024), 2),
+                "platform": "tieba", "title": name,
+            })
+        try:
+            os.remove(part)  # 失败清理：只删本次 .part 半截，成品名永不触碰
+        except Exception:
+            pass
+        return _safe_json({
+            "success": False,
+            "error": "贴吧视频直链下载失败：" + (_tb_last_error or "网络重试耗尽（token 现取现用，请重新分享链接）"),
+        })
+
+    # 单贴分支
+    tid = _tb_extract_id(url)
+    if not tid:
+        _tb_log("tieba id not found")
+        return None
+
+    try:
+        posts = _tb_collect_posts(url, tid)
+        if posts is None:
+            return _safe_json({
+                "success": False,
+                "error": "贴吧获取失败：" + (_tb_last_error or "贴子可能已删除或网络受限"),
+            })
+
+        # 逐楼逐内容收集下载任务（图片 + 视频，主楼 + 楼中楼）
+        jobs = []  # (楼层标签, kind, url, expected_size)
+        seen_urls = set()
+        for tag, item, kind in _tb_iter_content_images(posts):
+            if kind == "image":
+                u, esz = _tb_pick_image_url(item)
+                if u and u not in seen_urls:
+                    seen_urls.add(u)
+                    jobs.append((tag, "image", u, esz))
+            else:
+                u = _tb_pick_video_url(item)
+                if u and u not in seen_urls:
+                    seen_urls.add(u)
+                    jobs.append((tag, "video", u, int(item.get("origin_size") or 0)))
+
+        # 楼中楼页码兜底收集：floor_rn=10 只内联前 10 条，超出部分 /c/f/pb/floor 逐页
+        # （设计 §2.4：floor 的 total_page 不可信，翻到空列表为止 + 去重 + 页数上限）
+        import time as _time2
+        for post in posts:
+            spl = post.get("sub_post_list")
+            subs = spl.get("sub_post_list") if isinstance(spl, dict) else spl
+            if not subs:
+                continue
+            sp0 = subs[0] if isinstance(subs, list) and subs else None
+            if not isinstance(sp0, dict):
+                continue
+            pid = sp0.get("pid") or sp0.get("id")
+            if not pid:
+                continue
+            known = {s.get("pid") or s.get("id") for s in subs if isinstance(s, dict)}
+            for pn in range(2, 31):  # pn=1 即内联已收；从 2 翻，上限 30 页
+                j = _tb_api("/c/f/pb/floor", {"kz": tid, "pid": str(pid), "pn": str(pn), "rn": "30"})
+                if j is None:
+                    _tb_log(f"floor {pid} pn={pn} failed: {_tb_last_error[:60]}")
+                    break
+                page_subs = j.get("subpost_list") or j.get("sub_post_list") or []
+                if isinstance(page_subs, dict):
+                    page_subs = page_subs.get("sub_post_list") or []
+                new_subs = [s for s in page_subs
+                            if isinstance(s, dict) and (s.get("pid") or s.get("id")) not in known]
+                if not new_subs:
+                    break
+                for s in new_subs:
+                    known.add(s.get("pid") or s.get("id"))
+                    for c in (s.get("content") or []):
+                        if c.get("type") == 3:
+                            u, esz = _tb_pick_image_url(c)
+                            if u and u not in seen_urls:
+                                seen_urls.add(u)
+                                jobs.append((f"p{post.get('id')}-s{s.get('pid') or s.get('id')}", "image", u, esz))
+                        elif c.get("type") == 5:
+                            u = _tb_pick_video_url(c)
+                            if u and u not in seen_urls:
+                                seen_urls.add(u)
+                                jobs.append((f"p{post.get('id')}-s{s.get('pid') or s.get('id')}", "video", u, 0))
+                _time2.sleep(0.3)
+
+        if not jobs:
+            _tb_log("no media in thread")
+            return _safe_json({
+                "success": False,
+                "error": "贴吧下载失败：贴内未发现图片/视频（纯文字贴或接口未下发媒体）",
+            })
+        _tb_log(f"media jobs: {len(jobs)} (img: {sum(1 for x in jobs if x[1] == 'image')}, "
+                f"video: {sum(1 for x in jobs if x[1] == 'video')})")
+
+        # 串行下载（R4 频率收紧）：图片 _tb_fetch_bytes（尺寸门），视频流式 .part
+        files = []
+        total = 0
+        idx = 0
+        for tag, kind, u, esz in jobs:
+            idx += 1
+            if kind == "image":
+                data = _tb_fetch_bytes(u, expected_size=esz)
+                if not data:
+                    _tb_log(f"img {idx}/{len(jobs)} failed ({tag}): {_tb_last_error[:60]}")
+                    continue  # 单张失败跳过，不中断整贴
+                fp = os.path.join(dl_dir, f"UD_tieba_{tid}_{idx:03d}.{_tb_ext_from_magic(data)}")
+                with open(fp, "wb") as fh:
+                    fh.write(data)
+                files.append(fp)
+                total += len(data)
+                _tb_log(f"img {idx}/{len(jobs)}: {len(data)}B ({tag})")
+                if progress_callback is not None:
+                    try:
+                        progress_callback(int(100 * idx / len(jobs)), "saved " + os.path.basename(fp))
+                    except Exception:
+                        pass
+                _time.sleep(0.3)  # 逐张间隔（R4）
+            else:
+                vpath = os.path.join(dl_dir, f"UD_tieba_{tid}_{idx:03d}.mp4")
+                part = vpath + ".part"
+
+                def _vcb(done, tot):
+                    if progress_callback is not None and tot:
+                        try:
+                            progress_callback(min(99, int(100 * idx / len(jobs)) +
+                                                  int(99 * done / tot / len(jobs))), "下载中")
+                        except Exception:
+                            pass
+
+                if _requests_download_retry(u, part, {"User-Agent": _TB_UA}, progress_cb=_vcb):
+                    with open(part, "rb") as fh:
+                        head = fh.read(12)
+                    vsize = os.path.getsize(part)
+                    if head[4:8] != b"ftyp" or vsize < 100 * 1024:
+                        _tb_log(f"video {idx} bad magic/size: {head[:8]!r} {vsize}B")
+                        try:
+                            os.remove(part)
+                        except Exception:
+                            pass
+                        continue
+                    os.replace(part, vpath)  # 原子转正
+                    files.append(vpath)
+                    total += vsize
+                    _tb_log(f"video {idx}/{len(jobs)}: {vsize}B ({tag})")
+                    if progress_callback is not None:
+                        try:
+                            progress_callback(int(100 * idx / len(jobs)), "saved " + os.path.basename(vpath))
+                        except Exception:
+                            pass
+                else:
+                    try:
+                        os.remove(part)
+                    except Exception:
+                        pass
+                    _tb_log(f"video {idx} failed: 401/token 失效（现取现用机制下重试需重取整贴元数据）")
+
+        if not files:
+            _tb_log("no output file")
+            return _safe_json({
+                "success": False,
+                "error": "贴吧下载失败：" + (_tb_last_error or "全部媒体下载失败（token 失效或网络受限）"),
+            })
+        _tb_log(f"done: {len(files)} file(s), {len(jobs) - len(files)} failed")
+        return _safe_json({
+            "success": True,
+            "files": files,
+            "filename": f"tieba_{tid} ({len(files)}文件)" if len(files) > 1 else os.path.basename(files[0]),
+            "path": files[0],
+            "needs_remux": False,
+            "size_mb": round(total / (1024 * 1024), 2),
+            "platform": "tieba",
+            "title": f"tieba_{tid}",
+        })
+    except Exception as e:
+        _tb_log(f"failed: {type(e).__name__}: {str(e)[:160]}")
+        return None
+
+
 def _tiktok_download(url, dl_dir, progress_callback=None, base_opts=None):
     """
     TikTok 专管线（纯 Python 自研，PC + 模拟器双验证）：
@@ -3943,6 +4475,40 @@ def analyze_url(url):
                 "duration": 0, "uploader": "", "thumbnail": "",
                 "formats_count": 1, "ext": ext,
             })
+
+        # 贴吧特殊处理：识别阶段不跑 yt-dlp（无 Tieba extractor 必失败 →
+        # btnDownload 永不 enable → 下载阶段专管线死锁不可达）。识别只确认
+        # 单贴/直链形态即放行，真实解析留给 _tb_download。
+        if "tieba.baidu.com" in domain or "tiebapic.baidu.com" in domain \
+                or "imgsrc.baidu.com" in domain or "tb-video.bdstatic.com" in domain:
+            tid = _tb_extract_id(url)
+            if tid:
+                return _safe_json({
+                    "success": True, "title": f"tieba_{tid}"[:200],
+                    "duration": 0, "uploader": "", "thumbnail": "",
+                    "formats_count": 1, "ext": "mp4",
+                })
+            if _tb_is_direct_media(url):
+                last_seg = url.rstrip("/").split("/")[-1].split("?")[0]
+                ext = "jpg"
+                low_seg = last_seg.lower()
+                if low_seg.endswith(".png"):
+                    ext = "png"
+                elif low_seg.endswith(".gif"):
+                    ext = "gif"
+                elif low_seg.endswith(".mp4"):
+                    ext = "mp4"
+                return _safe_json({
+                    "success": True, "title": f"tieba_{last_seg}"[:200],
+                    "duration": 0, "uploader": "", "thumbnail": "",
+                    "formats_count": 1, "ext": ext,
+                })
+            # 吧列表 /f?kw=：明确不支持（不静默失败，R9：无 yt-dlp 兜底）
+            if "tieba.baidu.com" in domain:
+                return _safe_json({
+                    "success": False,
+                    "error": "暂不支持吧内帖子列表下载，请粘贴具体帖子链接（tieba.baidu.com/p/{帖子ID}）",
+                })
 
 
         # 抖音/西瓜特殊处理：识别阶段不跑 yt-dlp（DouyinIE/IxiguaIE 强依赖 fresh
@@ -4240,6 +4806,20 @@ def download_video(url, progress_callback=None):
                     "bestvideo[vcodec^=avc1][ext=mp4]/bestvideo[vcodec^=avc1]/bestvideo[ext=mp4]/bestvideo",
                     "bestaudio[ext=m4a]/bestaudio",
                     opts, progress_callback)
+
+        elif ("tieba.baidu.com" in domain or "tiebapic.baidu.com" in domain
+              or "tb-video.bdstatic.com" in domain):
+            # 贴吧专管线（客户端 JSON 协议，设计 §1/§4）：视频帖（type=5 的 link
+            # 带 tbau token）+ tb-video 直链；/p/{tid} 也可能从 image 侧进来
+            # （is_image=False 的兜底面）。无 yt-dlp 兜底（无 Tieba extractor，
+            # 降级必失败还慢，R9）——直接返回专管线结果或错误。
+            tb_raw = _tb_download(url, dl_dir, progress_callback, opts)
+            if tb_raw:
+                return tb_raw
+            return _safe_json({
+                "success": False,
+                "error": "贴吧下载失败：" + (_tb_last_error or "贴子可能已删除或网络受限"),
+            })
 
         elif "bilibili.com" in domain:
             # 4K 路径优先：直接以 playurl 实际下发为准（SESSDATA+qn=120+fourk=1，
@@ -4882,6 +5462,20 @@ def download_image(url, progress_callback=None):
                 "error": "微博下载失败：" + (_wb_last_error or "内容可能已删除或网络受限"),
             })
 
+        # 贴吧：单贴图文批量 + tiebapic/imgsrc 直链统一走 _tb_download（楼中楼、
+        # 分页、尺寸门校验管线内处理）。失败短路：web 页是 403 风控墙，
+        # extract_images_from_page 会把 HTML/占位图存成假产物（R9 无 yt-dlp 兜底）。
+        if ("tieba.baidu.com" in url or "tiebapic.baidu.com" in url
+                or "imgsrc.baidu.com" in url):
+            tb = _tb_download(url, dl_dir, progress_callback)
+            if tb:
+                return tb
+            _tb_log("download_image: _tb_download failed, stop fallback")
+            return _safe_json({
+                "success": False,
+                "error": "贴吧下载失败：" + (_tb_last_error or "贴子可能已删除或网络受限"),
+            })
+
 
         # Instagram 帖子/Reels 链接：先 _ig_download（yt-dlp carousel 统一处理），
         # 失败（纯图片帖 yt-dlp 无视频格式）→ og:image 兜底（HTML 内嵌无登录直链，
@@ -5030,6 +5624,8 @@ def detect_platform(url):
         "kuaishou": ["kuaishou.com"],
         "xiaohongshu": ["xiaohongshu.com", "xhslink.com", "xhslink.cn"],
         "weibo": ["weibo.com", "weibo.cn", "t.cn", "sinaimg.cn", "weibocdn.com", "sina.cn"],
+        "tieba": ["tieba.baidu.com", "tiebac.baidu.com", "tiebapic.baidu.com",
+                  "imgsrc.baidu.com", "tb-video.bdstatic.com"],
         "twitter": ["twitter.com", "x.com"],
         "instagram": ["instagram.com"],
         "pixiv": ["pixiv.net", "pximg.net", "pixiv.me"],
@@ -5068,6 +5664,17 @@ def detect_platform(url):
     # Referer，防 403）
     if "sinaimg.cn" in url_lower or "weibocdn.com" in url_lower:
         return _safe_json({"platform": "weibo", "is_image": is_image_url(url)})
+    # 贴吧：/p/{tid} 与图片直链 → is_image=True（前端走 download_image 分流，
+    # 多文件统一 files 数组返回）；tb-video.bdstatic.com 视频直链 → is_image=False
+    # （走 download_video）。tiebapic/imgsrc/tb-video 非 tieba.baidu.com 子串，
+    # 必须单独列出（同 pximg.net 坑）。
+    if "tieba.baidu.com" in url_lower or "tiebapic.baidu.com" in url_lower \
+            or "imgsrc.baidu.com" in url_lower:
+        if _tb_extract_id(url) or _tb_is_direct_media(url) == "image":
+            return _safe_json({"platform": "tieba", "is_image": True})
+        return _safe_json({"platform": "tieba", "is_image": is_image_url(url)})
+    if "tb-video.bdstatic.com" in url_lower:
+        return _safe_json({"platform": "tieba", "is_image": is_image_url(url)})
     for platform, domains in platforms.items():
         for domain in domains:
             if domain in url_lower:
