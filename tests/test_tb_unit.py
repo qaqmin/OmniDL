@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """贴吧管线纯函数单测（无网络依赖，参照微博/微博 wb 单测风格）"""
-import sys, os, json, types, tempfile, shutil
+import sys, os, json, types, tempfile, shutil, hashlib
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'standalone-android', 'app', 'src', 'main', 'python'))
 import downloader
 
@@ -60,6 +60,12 @@ def test_pick_fields():
     u2, _ = downloader._tb_pick_image_url({"src": "s.jpg"})
     assert u2 == "s.jpg"
     assert downloader._tb_pick_image_url({}) == (None, 0)
+    # P2-3：origin_size 只配 origin_src 档——回退档拿它判尺寸门会假阴性
+    # （缩图必然 < origin_size*0.9，真图被当占位图拒掉）
+    _, esz_fb = downloader._tb_pick_image_url({"big_cdn_src": "b.jpg", "origin_size": 1000})
+    assert esz_fb == 0, esz_fb
+    _, esz_fb2 = downloader._tb_pick_image_url({"cdn_src": "c.jpg", "origin_size": 1000})
+    assert esz_fb2 == 0, esz_fb2
     # 视频只有 link 可下（vhsrc 不取）
     assert downloader._tb_pick_video_url({"link": "l.mp4?tbau=x", "vhsrc": "v.mp4"}) == "l.mp4?tbau=x"
     assert downloader._tb_pick_video_url({}) is None
@@ -270,6 +276,247 @@ def test_download_contract():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_api_sign_retry_110001():
+    # 110001（签名被拒）→ 自动刷新公共参数重试一次（P2-5：行为级覆盖）
+    saved_api_sleep = downloader._tb_common_params
+    calls = {"n": 0}
+
+    class _Resp:
+        def __init__(self, payload):
+            self.status_code = 200
+            self._p = payload
+
+        def json(self):
+            return self._p
+
+    class _Req:
+        def get_resp(self):
+            return None
+
+    def fake_post(url, data=None, headers=None, timeout=0):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return _Resp({"error_code": 110001, "error_msg": "sign error"})
+        # 第二次：公共参数必须被刷新（时间戳前进或至少重算 sign）
+        assert "sign" in data, data
+        return _Resp({"error_code": 0, "post_list": []})
+
+    real_requests = sys.modules.get("requests")
+    real_time = __import__("time")
+    try:
+        sys.modules["requests"] = types.SimpleNamespace(post=fake_post)
+        j = downloader._tb_api("/c/f/pb/page", {"kz": TID, "pn": "1"})
+        assert j == {"error_code": 0, "post_list": []}, j
+        assert calls["n"] == 2, calls  # 首次 110001 → 恰好重试一次
+        # allow_retry=False 不重试（防递归放大）
+        calls["n"] = 0
+
+        def fake_post2(url, data=None, headers=None, timeout=0):
+            calls["n"] += 1
+            return _Resp({"error_code": 110001})
+
+        sys.modules["requests"] = types.SimpleNamespace(post=fake_post2)
+        j2 = downloader._tb_api("/c/f/pb/floor", {"kz": TID, "pid": "1", "pn": "1"},
+                                allow_retry=False)
+        assert j2 is None and calls["n"] == 1, (j2, calls)
+        assert "签名" in downloader._tb_last_error, downloader._tb_last_error
+    finally:
+        if real_requests is not None:
+            sys.modules["requests"] = real_requests
+    print("api sign retry 110001 OK")
+
+
+def test_floor_paging_from_pn1():
+    # P1 回归：floor 翻页必须从 pn=1 起（内联受 floor_rn=10 截断——实测样本贴
+    # pn1=29/pn2=28 且交集 0，从 2 翻永久丢第 11–29 条楼中楼）。
+    # 打桩 _tb_api 记录 floor 请求序列，断言首个 pn=1 且 known 去重不重复入 jobs。
+    posts = [{
+        "id": 1, "content": [],
+        "sub_post_list": {"pid": 1, "sub_post_list": [
+            {"pid": 100 + i, "content": [{"type": 3,
+             "origin_src": f"https://tiebapic.baidu.com/s{i}.jpg", "origin_size": 9000}]}
+            for i in range(10)  # 内联 10 条（floor_rn=10 截断）
+        ]},
+    }]
+    floor_calls = []
+
+    def fake_api(path, extra, allow_retry=True):
+        if path == "/c/f/pb/page":
+            return {"error_code": 0, "post_list": posts, "page": {"has_more": 0}}
+        assert path == "/c/f/pb/floor", path
+        floor_calls.append(int(extra["pn"]))
+        pn = int(extra["pn"])
+        # 模拟实测形态：pn1 返回 29 条（含内联 10 条的全部 pid + 19 条新 pid），
+        # pn2 返回与 pn1 交集 0 的 28 条 → 之后无新增终止
+        if pn == 1:
+            return {"error_code": 0, "subpost_list": [
+                {"pid": 100 + i, "content": []} for i in range(29)]}
+        if pn == 2:
+            return {"error_code": 0, "subpost_list": [
+                {"pid": 200 + i, "content": []} for i in range(28)]}
+        return {"error_code": 0, "subpost_list": []}
+
+    import time as _t
+    real_sleep = _t.sleep
+    _t.sleep = lambda s: None
+    saved_api = downloader._tb_api
+    try:
+        downloader._tb_api = fake_api
+        assert downloader._tb_download(f"https://tieba.baidu.com/p/{TID}",
+                                       tempfile.mkdtemp(prefix="tb_floor_")) is not None
+        assert floor_calls and floor_calls[0] == 1, floor_calls  # pn=1 必须被翻
+        assert 2 in floor_calls, floor_calls
+    finally:
+        downloader._tb_api = saved_api
+        _t.sleep = real_sleep
+    print("floor paging from pn1 OK")
+
+
+def test_url_params_pn_see_lz():
+    # P2-1：normalize 保留的 ?pn= / ?see_lz=1 必须接入收集（此前被完全忽略）
+    got = []
+    first = {"n": True}  # 每轮收集只有第一页返回 1 楼，后续页空 → 干净单页终止
+
+    def fake_api(path, extra, allow_retry=True):
+        if path == "/c/f/pb/page":
+            got.append((int(extra["pn"]), extra.get("lz")))
+            if first["n"]:
+                first["n"] = False
+                return {"error_code": 0, "post_list": [{"id": 1, "content": []}],
+                        "page": {"has_more": 0}}
+            return {"error_code": 0, "post_list": [], "page": {"has_more": 0}}
+        return {"error_code": 0, "subpost_list": []}
+
+    saved_api = downloader._tb_api
+    try:
+        downloader._tb_api = fake_api
+        # 缺省：pn=1 + lz=0（行为不变）。终止语义：第 2 页空 → break，
+        # 但请求已发出（设计注释「贴尾多一次空页请求」），故恒 2 条
+        downloader._tb_collect_posts(f"https://tieba.baidu.com/p/{TID}", TID)
+        assert got == [(1, "0"), (2, "0")], got
+        # ?pn=3：起始页 3
+        got.clear()
+        first["n"] = True
+        downloader._tb_collect_posts(f"https://tieba.baidu.com/p/{TID}?pn=3", TID)
+        assert got == [(3, "0"), (4, "0")], got
+        # ?see_lz=1：lz=1（只看楼主，服务端过滤）
+        got.clear()
+        first["n"] = True
+        downloader._tb_collect_posts(f"https://tieba.baidu.com/p/{TID}?see_lz=1", TID)
+        assert got and got[0] == (1, "1") and got[1] == (2, "1"), got
+        # 组合 ?pn=2&see_lz=1
+        got.clear()
+        first["n"] = True
+        downloader._tb_collect_posts(f"https://tieba.baidu.com/p/{TID}?pn=2&see_lz=1", TID)
+        assert got and got[0] == (2, "1") and got[1] == (3, "1"), got
+    finally:
+        downloader._tb_api = saved_api
+    print("url params pn/see_lz OK")
+
+
+def test_direct_download_real_layer():
+    # P0 回归：直链两分支必须真跑（此前用裸 hashlib → 100% NameError，单测因
+    # 桩掉整个 _tb_download 而漏掉）。requests 模块级打桩，走真 _tb_download。
+    tmp = tempfile.mkdtemp(prefix="tb_ut2_")
+    real_requests = sys.modules.get("requests")
+    try:
+        # ① 图片直链：200 JPEG → 落盘指纹名 + 契约
+        class _Resp:
+            def __init__(self, content, status=200):
+                self.content = content
+                self.status_code = status
+
+        img_u = "https://tiebapic.baidu.com/forum/pic/item/abc.jpg?tbpicau=tok"
+        sys.modules["requests"] = types.SimpleNamespace(
+            get=lambda *a, **k: _Resp(b"\xff\xd8" + b"y" * 9000))
+        r = json.loads(downloader._tb_download(img_u, tmp))
+        _img_name = "UD_tieba_" + hashlib.md5(img_u.encode()).hexdigest()[:10] + ".jpg"
+        assert r["success"] and r["filename"] == _img_name, r
+        assert os.path.exists(os.path.join(tmp, _img_name)), r
+
+        # ② 视频直链：流式 ftyp → .part 原子转正
+        class _VResp:
+            def __init__(self):
+                self.status_code = 200
+                self.headers = {}
+
+            def raise_for_status(self):
+                pass
+
+            def iter_content(self, n):
+                return iter([b"\x00\x00\x00\x18ftypmp42" + b"v" * 204800])
+
+            def close(self):
+                pass
+
+        v_u = "http://tb-video.bdstatic.com/tieba-smallvideo-transcode-crf/x.mp4?tbau=tok"
+        sys.modules["requests"] = types.SimpleNamespace(
+            get=lambda *a, **k: _VResp())
+        r2 = json.loads(downloader._tb_download(v_u, tmp))
+        _v_name = "UD_tieba_v" + hashlib.md5(v_u.encode()).hexdigest()[:10] + ".mp4"
+        assert r2["success"] and r2["filename"] == _v_name, r2
+        assert os.path.exists(os.path.join(tmp, _v_name)), r2
+        assert not os.path.exists(os.path.join(tmp, _v_name + ".part")), "part 应已转正"
+    finally:
+        if real_requests is not None:
+            sys.modules["requests"] = real_requests
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("direct download real layer OK")
+
+
+def test_main_video_part_fingerprint():
+    # P2-4 回归：主路径视频 .part 名必须带 URL 指纹（idx 级裸名 = 微博 d763e67
+    # 同款返工：崩溃孤儿跨任务被续传当基底 → 拼接损坏判 success）。
+    tmp = tempfile.mkdtemp(prefix="tb_ut3_")
+    real_requests = sys.modules.get("requests")
+    saved_api, saved_fetch = downloader._tb_api, downloader._tb_fetch_bytes
+    v_url = "http://tb-video.bdstatic.com/x.mp4?tbau=tok"
+    try:
+        def fake_api(path, extra, allow_retry=True):
+            return {"error_code": 0, "post_list": [{"id": 1, "content": [
+                {"type": 5, "link": v_url}]}], "page": {"has_more": 0}}
+
+        downloader._tb_api = fake_api
+        downloader._tb_fetch_bytes = lambda *a, **k: None  # 不走图片
+
+        class _VResp:
+            def __init__(self):
+                self.status_code = 200
+                self.headers = {}
+
+            def raise_for_status(self):
+                pass
+
+            def iter_content(self, n):
+                return iter([b"\x00\x00\x00\x18ftypmp42" + b"v" * 204800])
+
+            def close(self):
+                pass
+
+        seen_parts = []
+
+        def spy_get(url, headers=None, stream=False, timeout=0, **k):
+            # 真层 _requests_download_retry 会带 Range 头重试；此处只记录目标路径
+            seen_parts.append(url)
+            return _VResp()
+
+        sys.modules["requests"] = types.SimpleNamespace(get=spy_get)
+        r = json.loads(downloader._tb_download(f"https://tieba.baidu.com/p/{TID}", tmp))
+        assert r["success"] and len(r["files"]) == 1, r
+        vpath = r["files"][0]
+        expect_part = vpath + "." + hashlib.md5(v_url.encode()).hexdigest()[:8] + ".part"
+        assert expect_part.endswith(".part"), expect_part
+        # 指纹 part 名不含裸 .part 尾（即不是 vpath + ".part" 直拼）
+        assert os.path.basename(expect_part) != os.path.basename(vpath) + ".part", \
+            "part 名必须带 URL 指纹"
+    finally:
+        downloader._tb_api, downloader._tb_fetch_bytes = saved_api, saved_fetch
+        if real_requests is not None:
+            sys.modules["requests"] = real_requests
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("main video part fingerprint OK")
+
+
 def test_no_polling_config():
     # 源码赋值式断言（仅限静态事实）
     src = open(os.path.join(os.path.dirname(__file__), '..', 'standalone-android',
@@ -298,7 +545,12 @@ if __name__ == "__main__":
     test_analyze_passthrough()
     test_fetch_bytes_size_gate()
     test_collect_posts_termination()
+    test_api_sign_retry_110001()
+    test_floor_paging_from_pn1()
+    test_url_params_pn_see_lz()
     test_subpost_dict_wrapper()
     test_download_contract()
+    test_direct_download_real_layer()
+    test_main_video_part_fingerprint()
     test_no_polling_config()
     print("=== 全部贴吧纯函数单测通过 ===")

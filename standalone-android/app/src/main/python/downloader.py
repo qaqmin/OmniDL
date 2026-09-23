@@ -8,6 +8,7 @@ import json
 import os
 import re
 import html
+import hashlib
 import tempfile
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
@@ -3873,11 +3874,15 @@ def _tb_fetch_bytes(url, expected_size=0, min_bytes=8192):
 
 def _tb_pick_image_url(content_item):
     """图片字段优先级（设计 §2.3）：origin_src → big_cdn_src → cdn_src → src。
-    返回 (url, origin_size)；无可用字段返回 (None, 0)。"""
+    返回 (url, expected_size)。expected_size（origin_size）只在命中 origin_src
+    时返回——回退档（big_cdn/cdn/src）是服务端缩图，尺寸必然远小于 origin_size，
+    拿它判尺寸门会假阴性（真图被当占位图拒掉）。无可用字段返回 (None, 0)。"""
     for k in ("origin_src", "big_cdn_src", "cdn_src", "src"):
         u = content_item.get(k)
         if u:
-            return u, int(content_item.get("origin_size") or 0)
+            # 只有 origin_src 才配 origin_size 判门；其余档位尺寸未知走 8KB 下限
+            esz = int(content_item.get("origin_size") or 0) if k == "origin_src" else 0
+            return u, esz
     return None, 0
 
 
@@ -3903,13 +3908,28 @@ def _tb_collect_posts(url, tid, max_pages=50):
     终止条件（设计 §2.2 + PC 实测强化）：has_more/total_page 均不可信
     （pn=1 谎报 has_more=0、total_page 随 rn 漂移）→ 唯一可靠终止条件是
     「本页无新增 id」，空列表兜底，max_pages 封顶。
+    URL 参数接入（P2：normalize 保留但此前被完全忽略）：
+    - ?pn=N：从第 N 页开始收集（用户指定起始页；仍按「无新增 id」翻到尾，
+      全贴语义不变，只是起点前移，pn=1 缺省行为不变）。
+    - ?see_lz=1：只看楼主（lz=1 服务端过滤，单页模式——楼主楼层可能跨多页，
+      同样按「无新增 id」翻页；lz=1 时服务端已按 lz 过滤，翻页仍可靠）。
     返回 post dict 列表（按楼层序，已去重）。"""
     global _tb_last_error
     import time as _time
+    # URL 参数解析（直链无 tid 不进本函数；缺省 pn=1 / see_lz=0）
+    start_pn = 1
+    see_lz = False
+    try:
+        m = re.search(r'[?&]pn=(\d+)', url or "")
+        if m:
+            start_pn = max(1, int(m.group(1)))
+        see_lz = bool(re.search(r'[?&]see_lz=1', url or ""))
+    except Exception:
+        pass
     seen = set()
     posts = []
-    for pn in range(1, max_pages + 1):
-        j = _tb_api("/c/f/pb/page", {"kz": tid, "pn": str(pn), "rn": "30", "lz": "0",
+    for pn in range(start_pn, start_pn + max_pages):
+        j = _tb_api("/c/f/pb/page", {"kz": tid, "pn": str(pn), "rn": "30", "lz": "1" if see_lz else "0",
                                      "with_floor": "1", "floor_rn": "10", "r": "1"})
         if j is None:
             # 已删除/不存在等业务错误：首页直接失败，翻页中途失败用已有产出继续
@@ -4084,7 +4104,10 @@ def _tb_download(url, dl_dir, progress_callback=None, base_opts=None):
             if not pid:
                 continue
             known = {s.get("pid") or s.get("id") for s in subs if isinstance(s, dict)}
-            for pn in range(2, 31):  # pn=1 即内联已收；从 2 翻，上限 30 页
+            # pn 从 1 起翻（设计红线：内联受 floor_rn=10 截断——实测样本贴 pn1=29
+            # 条/pn2=28 条且交集 0，从 2 翻会永久丢第 11–29 条楼中楼）。
+            # known 已含内联 pid，pn=1 与内联重复的子楼会被下方去重过滤，不重复入 jobs。
+            for pn in range(1, 31):
                 j = _tb_api("/c/f/pb/floor", {"kz": tid, "pid": str(pid), "pn": str(pn), "rn": "30"})
                 if j is None:
                     _tb_log(f"floor {pid} pn={pn} failed: {_tb_last_error[:60]}")
@@ -4145,7 +4168,13 @@ def _tb_download(url, dl_dir, progress_callback=None, base_opts=None):
                 _time.sleep(0.3)  # 逐张间隔（R4）
             else:
                 vpath = os.path.join(dl_dir, f"UD_tieba_{tid}_{idx:03d}.mp4")
-                part = vpath + ".part"
+                # .part 名带 URL 指纹（微博 d763e67 同款）：vpath 按 idx 命名，
+                # 崩溃孤儿 .part 若按 idx 复用，重跑时同 idx 可能对应不同媒体
+                # URL（楼层增删/接口排序变化）→ Range 续传把旧媒体字节拼进新
+                # 视频判 success。指纹隔离：同 URL 崩溃续传保留，跨 URL 永不复用。
+                import hashlib as _hl
+                part = "{}.{}.part".format(
+                    vpath, _hl.md5(u.encode("utf-8")).hexdigest()[:8])
 
                 def _vcb(done, tot):
                     if progress_callback is not None and tot:
@@ -4480,7 +4509,8 @@ def analyze_url(url):
         # btnDownload 永不 enable → 下载阶段专管线死锁不可达）。识别只确认
         # 单贴/直链形态即放行，真实解析留给 _tb_download。
         if "tieba.baidu.com" in domain or "tiebapic.baidu.com" in domain \
-                or "imgsrc.baidu.com" in domain or "tb-video.bdstatic.com" in domain:
+                or "imgsrc.baidu.com" in domain or "tb-video.bdstatic.com" in domain \
+                or "tiebac.baidu.com" in domain:
             tid = _tb_extract_id(url)
             if tid:
                 return _safe_json({
@@ -4808,7 +4838,7 @@ def download_video(url, progress_callback=None):
                     opts, progress_callback)
 
         elif ("tieba.baidu.com" in domain or "tiebapic.baidu.com" in domain
-              or "tb-video.bdstatic.com" in domain):
+              or "tb-video.bdstatic.com" in domain or "tiebac.baidu.com" in domain):
             # 贴吧专管线（客户端 JSON 协议，设计 §1/§4）：视频帖（type=5 的 link
             # 带 tbau token）+ tb-video 直链；/p/{tid} 也可能从 image 侧进来
             # （is_image=False 的兜底面）。无 yt-dlp 兜底（无 Tieba extractor，
@@ -5466,7 +5496,7 @@ def download_image(url, progress_callback=None):
         # 分页、尺寸门校验管线内处理）。失败短路：web 页是 403 风控墙，
         # extract_images_from_page 会把 HTML/占位图存成假产物（R9 无 yt-dlp 兜底）。
         if ("tieba.baidu.com" in url or "tiebapic.baidu.com" in url
-                or "imgsrc.baidu.com" in url):
+                or "imgsrc.baidu.com" in url or "tiebac.baidu.com" in url):
             tb = _tb_download(url, dl_dir, progress_callback)
             if tb:
                 return tb
