@@ -54,6 +54,7 @@
 | 📱 **Fully Offline** | 纯本地执行，无服务器中转，隐私零泄露 |
 | 🐍 **Python-on-Android** | Chaquopy 内嵌 Python 运行时，yt-dlp 直接在设备上跑 |
 | 📕 **小红书深度适配** | 2026 前端全面适配：图文/视频双管线、`xsec_token`、短链 `.cn` 域名、EF4~EF7 码率选优 |
+| 💬 **贴吧整贴下载** | 客户端 JSON 协议零登录：整贴楼层/楼中楼/图片/视频批量（含分页与去重），原图 `origin_src` 带 token 直取；视频为服务端转码版（原片不可得），仅个人备份用途 |
 | 🖼️ **图文批量下载** | 多图笔记按序号批量保存，直取 WB_DFT 高清档 |
 | 🎬 **视频直连下载** | 解析 `masterUrl` 按 `videoBitrate` 选最优流，不依赖第三方适配进度 |
 | 🔐 **三级 Cookie 桥** | WebView 登录 → CookieManager → Python CookieJar，登录即原画 |
