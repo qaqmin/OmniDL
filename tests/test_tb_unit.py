@@ -359,15 +359,18 @@ def test_floor_paging_from_pn1():
     import time as _t
     real_sleep = _t.sleep
     _t.sleep = lambda s: None
-    saved_api = downloader._tb_api
+    saved_api, saved_fetch = downloader._tb_api, downloader._tb_fetch_bytes
     try:
         downloader._tb_api = fake_api
+        # P3-5：桩掉图片下载层保持单测纯净——不桩则 pn1/pn2 的 47 条新子楼
+        # 各带 origin_src，真跑会发 47 次 tiebapic 网络请求（实测日志可见）
+        downloader._tb_fetch_bytes = lambda *a, **k: None
         assert downloader._tb_download(f"https://tieba.baidu.com/p/{TID}",
                                        tempfile.mkdtemp(prefix="tb_floor_")) is not None
         assert floor_calls and floor_calls[0] == 1, floor_calls  # pn=1 必须被翻
         assert 2 in floor_calls, floor_calls
     finally:
-        downloader._tb_api = saved_api
+        downloader._tb_api, downloader._tb_fetch_bytes = saved_api, saved_fetch
         _t.sleep = real_sleep
     print("floor paging from pn1 OK")
 
@@ -465,54 +468,47 @@ def test_direct_download_real_layer():
 
 
 def test_main_video_part_fingerprint():
-    # P2-4 回归：主路径视频 .part 名必须带 URL 指纹（idx 级裸名 = 微博 d763e67
-    # 同款返工：崩溃孤儿跨任务被续传当基底 → 拼接损坏判 success）。
+    # P2-4 回归（行为锚定，Reviewer P2-1 整改）：桩 _requests_download_retry
+    # 捕获生产代码实际传给它的 part 路径，断言 URL 指纹存在于该真名中——
+    # 不用实现公式自证。mutant 敏感性：生产代码若还原成 part = vpath + ".part"
+    # （无指纹），本用例必须变红。
     tmp = tempfile.mkdtemp(prefix="tb_ut3_")
-    real_requests = sys.modules.get("requests")
     saved_api, saved_fetch = downloader._tb_api, downloader._tb_fetch_bytes
+    saved_retry = downloader._requests_download_retry
     v_url = "http://tb-video.bdstatic.com/x.mp4?tbau=tok"
-    try:
-        def fake_api(path, extra, allow_retry=True):
-            return {"error_code": 0, "post_list": [{"id": 1, "content": [
-                {"type": 5, "link": v_url}]}], "page": {"has_more": 0}}
+    got_part = {"path": None}
 
+    def fake_api(path, extra, allow_retry=True):
+        return {"error_code": 0, "post_list": [{"id": 1, "content": [
+            {"type": 5, "link": v_url}]}], "page": {"has_more": 0}}
+
+    def spy_retry(url, filepath, headers, tries=3, progress_cb=None, resume=True):
+        # 捕获生产代码传来的 part 路径（第 2 参数），并模拟成功写出 ftyp 体
+        got_part["path"] = filepath
+        with open(filepath, "wb") as f:
+            f.write(b"\x00\x00\x00\x18ftypmp42" + b"v" * 204800)
+        return True
+
+    try:
         downloader._tb_api = fake_api
         downloader._tb_fetch_bytes = lambda *a, **k: None  # 不走图片
-
-        class _VResp:
-            def __init__(self):
-                self.status_code = 200
-                self.headers = {}
-
-            def raise_for_status(self):
-                pass
-
-            def iter_content(self, n):
-                return iter([b"\x00\x00\x00\x18ftypmp42" + b"v" * 204800])
-
-            def close(self):
-                pass
-
-        seen_parts = []
-
-        def spy_get(url, headers=None, stream=False, timeout=0, **k):
-            # 真层 _requests_download_retry 会带 Range 头重试；此处只记录目标路径
-            seen_parts.append(url)
-            return _VResp()
-
-        sys.modules["requests"] = types.SimpleNamespace(get=spy_get)
+        downloader._requests_download_retry = spy_retry
         r = json.loads(downloader._tb_download(f"https://tieba.baidu.com/p/{TID}", tmp))
         assert r["success"] and len(r["files"]) == 1, r
         vpath = r["files"][0]
-        expect_part = vpath + "." + hashlib.md5(v_url.encode()).hexdigest()[:8] + ".part"
-        assert expect_part.endswith(".part"), expect_part
-        # 指纹 part 名不含裸 .part 尾（即不是 vpath + ".part" 直拼）
-        assert os.path.basename(expect_part) != os.path.basename(vpath) + ".part", \
-            "part 名必须带 URL 指纹"
+        # 行为断言①：生产真的把下载目标指到了 .part 文件（非成品名直写）
+        assert got_part["path"] and got_part["path"].endswith(".part"), got_part
+        # 行为断言②：该真名 = 成品名 + "." + md5(video_url)[:8] + ".part"
+        # （指纹来自媒体 URL 本身；裸 vpath+".part" 不含指纹段 → 变红）
+        want_fp = hashlib.md5(v_url.encode()).hexdigest()[:8]
+        assert got_part["path"] == "{}.{}.part".format(vpath, want_fp), \
+            f"part 名未带 URL 指纹: {got_part['path']}"
+        # 行为断言③：转正后成品存在、.part 消失
+        assert os.path.exists(vpath), r
+        assert not os.path.exists(got_part["path"]), "part 应已转正"
     finally:
         downloader._tb_api, downloader._tb_fetch_bytes = saved_api, saved_fetch
-        if real_requests is not None:
-            sys.modules["requests"] = real_requests
+        downloader._requests_download_retry = saved_retry
         shutil.rmtree(tmp, ignore_errors=True)
     print("main video part fingerprint OK")
 
