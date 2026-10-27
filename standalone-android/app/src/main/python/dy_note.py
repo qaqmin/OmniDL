@@ -70,7 +70,7 @@ def keyword_from_handle(text):
     # 抖音分享格式：正文段 + 双空格 + 重复正文 → 只取第一段
     parts = re.split(r"\s{2,}", t.strip())
     base = parts[0] if parts else t
-    kw = (base.strip() + " " + " ".join(tags[:2])).strip()
+    kw = (base.strip() + " " + " ".join(tags[:3])).strip()
     kw = re.sub(r"\s+", " ", kw)
     return kw[:60]
 
@@ -523,9 +523,10 @@ def probe(url, timeout=12):
             # 分数相同看图片数：12 图的作品比 2 图更像"多图文/实况"目标
             if score > best_note_score or (abs(score - best_note_score) < 1e-9 and n_img > best_note_imgs):
                 best_note, best_note_score, best_note_imgs = info, score, n_img
-    # 图文优先：用户贴口令要的就是图集/实况，同名的视频作品不作为首选
-    if best_note is not None and best_note_score >= 0.15:
-        log("probe: picked note " + str(best_note.get("vid")) + " score=" + str(round(best_note_score, 2)))
+    # 图文优先：用户贴口令要的就是图集/实况；同分看图数，图多的更可能是"多图文"
+    if best_note is not None:
+        log("probe: picked note " + str(best_note.get("vid")) + " imgs=" + str(len(best_note.get("images") or []))
+            + " score=" + str(round(best_note_score, 2)) + " title=" + (best_note.get("title") or "")[:20])
         return best_note
     if best_any is not None and best_any_score >= 0.3:
         log("probe: picked(non-note) " + str(best_any.get("vid")) + " score=" + str(round(best_any_score, 2)))
