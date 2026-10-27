@@ -486,6 +486,7 @@ def probe(url, timeout=12):
         return None
     best_note = None
     best_note_score = -1.0
+    best_note_imgs = 0
     best_any = None
     best_any_score = -1.0
     for aid in ids[:10]:
@@ -501,8 +502,10 @@ def probe(url, timeout=12):
             + " imgs=" + str(n_img) + " title=" + (info.get("title") or "")[:14])
         if score > best_any_score:
             best_any, best_any_score = info, score
-        if info.get("kind") == "note" and score > best_note_score:
-            best_note, best_note_score = info, score
+        if info.get("kind") == "note":
+            # 分数相同看图片数：12 图的作品比 2 图更像"多图文/实况"目标
+            if score > best_note_score or (abs(score - best_note_score) < 1e-9 and n_img > best_note_imgs):
+                best_note, best_note_score, best_note_imgs = info, score, n_img
     # 图文优先：用户贴口令要的就是图集/实况，同名的视频作品不作为首选
     if best_note is not None and best_note_score >= 0.15:
         log("probe: picked note " + str(best_note.get("vid")) + " score=" + str(round(best_note_score, 2)))
