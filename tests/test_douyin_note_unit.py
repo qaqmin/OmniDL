@@ -145,8 +145,9 @@ def test_looks_like_handle():
 def test_keyword_from_handle_strips_noise():
     kw1 = dy_note.keyword_from_handle(HANDLE_1)
     kw2 = dy_note.keyword_from_handle(HANDLE_2)
-    assert kw1 == "金够拜 金购拜～", kw1
-    assert kw2 == "定格让幸福具像化～", kw2
+    # 正文首段 + 第 1 个话题词（话题带满会把地名类话题抬成主导词，召回跑偏）
+    assert kw1 == "金够拜 金购拜～ 圣诞", kw1
+    assert kw2 == "定格让幸福具像化～ 恋爱", kw2
     # 口令头里的时间/日期/随机码不得残留
     for kw in (kw1, kw2):
         assert "pm" not in kw and "09/09" not in kw and "07/23" not in kw

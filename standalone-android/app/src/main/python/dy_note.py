@@ -70,7 +70,8 @@ def keyword_from_handle(text):
     # 抖音分享格式：正文段 + 双空格 + 重复正文 → 只取第一段
     parts = re.split(r"\s{2,}", t.strip())
     base = parts[0] if parts else t
-    kw = (base.strip() + " " + " ".join(tags[:3])).strip()
+    # 话题词只带 1 个：带满 3 个会把地名类话题(南昌)抬成主导词，召回跑偏(实测候选从 9 条掉到 4 条且全是旅游视频)
+    kw = (base.strip() + " " + " ".join(tags[:1])).strip()
     kw = re.sub(r"\s+", " ", kw)
     return kw[:60]
 
