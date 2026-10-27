@@ -20,6 +20,87 @@ UA_PAGE = ("Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 "
 UA_PLAY = "com.ss.android.ugc.aweme/110101"
 REFERER = "https://www.douyin.com/"
 
+# ---- 分享口令解析 ----
+# 极速版分享口令没有短链也没有作品 ID：形如
+#   "2.05 :4pm 09/09 j@P.Kj Ljc:/ 文案 #话题 ... 复制此链接，打开抖音极速版搜索"
+# 服务端无免签名解析接口 → 抽出文案关键词交 App 内 WebView 搜索（带登录态）拿 aweme_id。
+_URL_RE = re.compile(r"https?://[^\s\u3000]+")
+_HANDLE_HEAD_RE = re.compile(r"^\s*[0-9]+(?:\.[0-9]+)?\s+.*?[:\uff1a]/\s*")
+_HANDLE_TAIL_RE = re.compile(r"(?:\u590d\u5236\u6b64\u94fe\u63a5|\u6253\u5f00\u6296\u97f3|\u76f4\u63a5\u89c2\u770b|\u957f\u6309\u590d\u5236).*$")
+_HANDLE_CACHE = {}
+
+
+def extract_url(text):
+    """从任意分享文本里抽第一个 http(s) 链接（口令/文案混排也能提）"""
+    m = _URL_RE.search(text or "")
+    if not m:
+        return ""
+    return m.group(0).rstrip("\uff0c\u3002\uff01\uff1f,.;)")
+
+
+def looks_like_douyin_handle(text):
+    """判断是否「无链接的抖音口令文本」"""
+    t = (text or "").strip()
+    if not t or extract_url(t):
+        return False
+    return ("\u6296\u97f3" in t) or ("\u590d\u5236\u6b64\u94fe\u63a5" in t) or ("#" in t) or ("\uff03" in t)
+
+
+def keyword_from_handle(text):
+    """口令文本 → 搜索关键词（去口令头、日期时间、尾巴号召、话题符号）"""
+    t = _URL_RE.sub(" ", text or "")
+    t = _HANDLE_TAIL_RE.sub(" ", t)
+    t = _HANDLE_HEAD_RE.sub(" ", t)
+    # 前导日期/时钟残留（"07/23 :9pm"、"09/09 2.05"）：从第一个汉字处切
+    m = re.search(r"[\u4e00-\u9fff]", t)
+    if m:
+        t = t[m.start():]
+    t = re.sub(r"^(?:复制|打开)\s*", " ", t)
+    t = re.sub(r"[\u590d\u5236\u6253\u5f00]\u6296\u97f3[\uff0c,]?", " ", t)
+    t = re.sub(r"[#\uff03]+", " ", t)
+    t = re.sub(r"\s*[-\u2014\u2013|]\s*\u6296\u97f3\s*$", " ", t)
+    t = re.sub(r"[\-\u2014\u2013|]+", " ", t)
+    # 抖音分享格式：正文段 + 双空格 + 重复正文 → 只取第一段
+    parts = re.split(r"\s{2,}", t.strip())
+    t = parts[0] if parts else t
+    t = re.sub(r"\s+", " ", t).strip()
+    return t[:60]
+
+
+def resolve_input(text):
+    """口令/文本 → 抖音 canonical URL。
+
+    含链接→直接返回；纯口令→调 Kotlin DouyinSearchResolver 搜索（结果记忆化，
+    analyze 与 download 两次调用不会各搜一遍）。失败返回空串。
+    """
+    t = (text or "").strip()
+    u = extract_url(t)
+    if u:
+        return u
+    if not t:
+        return ""
+    if t in _HANDLE_CACHE:
+        return _HANDLE_CACHE[t]
+    kw = keyword_from_handle(t)
+    if not kw:
+        return ""
+    url = ""
+    try:
+        from com.min0777.universaldownloader import DouyinSearchResolver
+        aid = DouyinSearchResolver.search(kw)
+        DouyinSearchResolver.cleanup()
+        if aid:
+            url = "https://www.iesdouyin.com/share/note/" + str(aid) + "/"
+            log("handle -> aweme_id " + str(aid) + " (kw=" + kw[:24] + ")")
+        else:
+            log("handle search empty (not logged in / captcha / no match)")
+    except Exception as e:
+        log("search resolver unavailable: " + type(e).__name__ + ": " + str(e)[:100])
+    if url:
+        _HANDLE_CACHE[t] = url
+    return url
+
+
 
 def log(msg):
     try:
@@ -120,6 +201,10 @@ def _extract_id(page_url):
 def probe(url, timeout=12):
     """探测作品形态 → {'vid','title','kind':'note'|'video','images':[...]} / None"""
     import requests
+    url = resolve_input(url)
+    if not url:
+        log("probe: cannot resolve input (handle search failed)")
+        return None
     page_url = shortlink_resolve(url)
     vid = _extract_id(page_url)
     if not vid:

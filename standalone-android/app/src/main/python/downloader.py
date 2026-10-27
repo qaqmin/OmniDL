@@ -1371,6 +1371,25 @@ def _douyin_is_share(url):
             or re.search(r'douyin\.com/(?:video/)?\d{15,}', url) is not None)
 
 
+def _dy_pre(text):
+    """抖音口令文本 → canonical URL（含短链直接返回；纯口令走 App 内 WebView 搜索）。
+
+    非口令输入原样返回，其它平台零影响。解析结果在 dy_note 内记忆化，
+    analyze/download 两次调用不会各搜一遍。
+    """
+    try:
+        import dy_note
+        if dy_note.looks_like_douyin_handle(text):
+            u = dy_note.resolve_input(text)
+            if u:
+                _douyin_log("pre: handle resolved -> " + u[:70])
+                return u
+            _douyin_log("pre: handle unresolved, keep raw text")
+    except Exception as e:
+        _douyin_log("pre: " + type(e).__name__ + ": " + str(e)[:100])
+    return text
+
+
 def _douyin_direct(url, dl_dir, progress_callback=None):
     """
     抖音直链管线：Kotlin DouyinWebViewResolver.resolve(短链) 拿 video_id
@@ -4343,7 +4362,7 @@ def _ytdlp_base_opts():
 # ========== 核心功能 ==========
 
 def analyze_url(url):
-    url = normalize_url(url)
+    url = normalize_url(_dy_pre(url))
     try:
         from yt_dlp import YoutubeDL
 
@@ -4771,7 +4790,7 @@ def _two_pass_streams(url, dl_dir, v_format, a_format, base_opts, progress_callb
 
 
 def download_video(url, progress_callback=None):
-    url = normalize_url(url)
+    url = normalize_url(_dy_pre(url))
     domain = _get_domain(url)
     dl_dir = get_download_dir()
 
@@ -5479,6 +5498,7 @@ def download_image(url, progress_callback=None):
     try:
         import requests as req, hashlib
 
+        url = _dy_pre(url)
         dl_dir = get_download_dir()
 
         # 微信图文整页链接：走 _wx_download（picture_page_info_list → 原图+实况配对）
@@ -5686,6 +5706,15 @@ def extract_images_from_page(url):
 
 
 def detect_platform(url):
+    # 抖音纯文本口令（极速版分享无链接）：识别阶段不做 WebView 搜索（要快），
+    # 乐观按抖音图文放行，真实解析交给 analyze/download 内的 _dy_pre。
+    try:
+        import dy_note as _dyn
+        if _dyn.looks_like_douyin_handle(url):
+            _douyin_log("detect: douyin handle text, optimistic pass")
+            return _safe_json({"platform": "douyin", "is_image": True, "success": True})
+    except Exception:
+        pass
     url_lower = url.lower()
     platforms = {
         "bilibili": ["bilibili.com", "b23.tv"],
