@@ -48,8 +48,14 @@ def looks_like_douyin_handle(text):
 
 
 def keyword_from_handle(text):
-    """口令文本 → 搜索关键词（去口令头、日期时间、尾巴号召、话题符号）"""
-    t = _URL_RE.sub(" ", text or "")
+    """口令文本 → 搜索关键词（正文首段 + 前两个话题词，去口令头/日期/重复段）"""
+    raw = text or ""
+    tags = []
+    for m in re.finditer(r"[#\uff03]\s*([^#\uff03\s]{1,14})", raw):
+        t = m.group(1).strip()
+        if t and t not in tags:
+            tags.append(t)
+    t = _URL_RE.sub(" ", raw)
     t = _HANDLE_TAIL_RE.sub(" ", t)
     t = _HANDLE_HEAD_RE.sub(" ", t)
     # 前导日期/时钟残留（"07/23 :9pm"、"09/09 2.05"）：从第一个汉字处切
@@ -63,9 +69,10 @@ def keyword_from_handle(text):
     t = re.sub(r"[\-\u2014\u2013|]+", " ", t)
     # 抖音分享格式：正文段 + 双空格 + 重复正文 → 只取第一段
     parts = re.split(r"\s{2,}", t.strip())
-    t = parts[0] if parts else t
-    t = re.sub(r"\s+", " ", t).strip()
-    return t[:60]
+    base = parts[0] if parts else t
+    kw = (base.strip() + " " + " ".join(tags[:2])).strip()
+    kw = re.sub(r"\s+", " ", kw)
+    return kw[:60]
 
 
 def search_ids(keyword, limit=8):
@@ -477,23 +484,28 @@ def probe(url, timeout=12):
     if not ids:
         log("probe: no candidates (search empty)")
         return None
-    best = None
-    best_score = -1.0
-    for aid in ids[:5]:
+    best_note = None
+    best_note_score = -1.0
+    best_any = None
+    best_any_score = -1.0
+    for aid in ids[:8]:
         info = _probe_direct("https://www.iesdouyin.com/share/note/" + str(aid) + "/", timeout)
         if not info:
             continue
         score = _overlap(kw, info.get("title") or "")
-        log("cand " + str(aid) + " score=" + str(round(score, 2)) + " title=" + (info.get("title") or "")[:18])
-        if score > best_score:
-            best, best_score = info, score
-        if score >= 0.6:
-            break
-    if best is None:
-        return None
-    if best_score < 0.15:
-        log("probe: best score too low " + str(round(best_score, 2)))
-        return None
-    log("probe: picked " + str(best.get("vid")) + " score=" + str(round(best_score, 2)))
-    return best
+        log("cand " + str(aid) + " score=" + str(round(score, 2)) + " kind=" + str(info.get("kind"))
+            + " title=" + (info.get("title") or "")[:16])
+        if score > best_any_score:
+            best_any, best_any_score = info, score
+        if info.get("kind") == "note" and score > best_note_score:
+            best_note, best_note_score = info, score
+    # 图文优先：用户贴口令要的就是图集/实况，同名的视频作品不作为首选
+    if best_note is not None and best_note_score >= 0.15:
+        log("probe: picked note " + str(best_note.get("vid")) + " score=" + str(round(best_note_score, 2)))
+        return best_note
+    if best_any is not None and best_any_score >= 0.3:
+        log("probe: picked(non-note) " + str(best_any.get("vid")) + " score=" + str(round(best_any_score, 2)))
+        return best_any
+    log("probe: no acceptable candidate")
+    return None
 
