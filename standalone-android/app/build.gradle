@@ -3,6 +3,18 @@ apply plugin: 'org.jetbrains.kotlin.android'
 apply plugin: 'com.chaquo.python'
 apply plugin: 'com.google.protobuf'
 
+// 构建机 Python 解释器：优先 PYTHON_PATH（Windows 本地显式指定），否则探测
+// uv 安装的 3.12（ci-build 系统 python3 是 3.13，Chaquopy 16 只支持到 3.12），
+// 最后回落 python3（本地/Linux 通用）。
+def _buildPython = System.getenv('PYTHON_PATH')
+if (!_buildPython) {
+    def _pyCands = [
+        "/data/home/.local/bin/python3.12",
+        System.getProperty("user.home") + "/.local/bin/python3.12",
+    ]
+    _buildPython = _pyCands.find { new File(it).exists() } ?: "python3"
+}
+
 android {
     namespace 'com.min0777.universaldownloader'
     compileSdk 34
@@ -11,8 +23,8 @@ android {
         applicationId 'com.min0777.universaldownloader'
         minSdk 26
         targetSdk 34
-        versionCode 56
-        versionName 'ai.1.0.41'
+        versionCode 57
+        versionName 'ai.1.0.42'
 
         ndk {
             // ffmpeg-kit AAR 含4个ABI, packagingOptions 过滤后 APK 仅含这两个
@@ -27,7 +39,7 @@ android {
 
         python {
             version '3.12'
-            buildPython System.getenv('PYTHON_PATH') ?: 'python3'
+            buildPython _buildPython
             pip {
                 install 'yt-dlp'
                 install 'requests'
