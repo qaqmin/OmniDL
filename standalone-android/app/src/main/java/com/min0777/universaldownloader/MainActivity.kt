@@ -395,8 +395,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 val labels = Array(arr.length()) { i ->
                     val o = arr.getJSONObject(i)
-                    val t = o.optString("title").replace("
-", " ").ifBlank { "(无标题)" }
+                    val t = o.optString("title").replace(10.toChar().toString(), " ").ifBlank { "(无标题)" }
                     val n = o.optInt("imgs", 0)
                     val author = o.optString("author").ifBlank { "?" }
                     val kindLabel = if (o.optString("kind") == "note") "图文 " + n + " 张" else "视频"
