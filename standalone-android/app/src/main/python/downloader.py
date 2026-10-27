@@ -4834,6 +4834,18 @@ def _two_pass_streams(url, dl_dir, v_format, a_format, base_opts, progress_callb
 
 
 def download_video(url, progress_callback=None):
+    # 抖音图文作品（落点 note/slides）：视频管线拿不到 play_addr，yt-dlp 也报
+    # Unsupported URL，探到图文就整单转交图文管线（前端误判 is_image=False 时自愈）。
+    try:
+        import dy_note as _dynv
+        _uv = _dynv.extract_url(url)
+        if _uv and ("douyin.com" in _uv or "iesdouyin.com" in _uv) and "/video/" not in _uv:
+            _infv = _dynv.probe(_uv, timeout=8)
+            if _infv and _infv.get("kind") == "note":
+                _douyin_log("download_video: shortlink is note/slides -> download_image")
+                return download_image(url, progress_callback)
+    except Exception as _e:
+        _douyin_log("download_video: note probe " + type(_e).__name__ + ": " + str(_e)[:80])
     url = normalize_url(_dy_pre(url))
     domain = _get_domain(url)
     dl_dir = get_download_dir()
