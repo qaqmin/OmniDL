@@ -357,7 +357,7 @@ def make_motion_photo(jpg_path, mp4_path, out_path):
 
 def _safe_name(title, fallback):
     s = "".join(c if (c.isalnum() or c in "-_") else "_" for c in (title or ""))
-    s = s.strip("_")[:36]
+    s = re.sub(r"_+", "_", s).strip("_")[:36]
     return s or fallback
 
 

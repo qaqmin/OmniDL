@@ -115,3 +115,46 @@ def test_safe_name():
     assert dy_note._safe_name("金够拜 金购拜～ #圣诞 #ootd穿搭", "fb") == "金够拜_金购拜_圣诞_ootd穿搭"[:36]
     assert dy_note._safe_name("", "fb") == "fb"
     assert dy_note._safe_name("///", "fb") == "fb"
+
+
+# ---------------- 分享口令（极速版纯文本） ----------------
+
+HANDLE_1 = ("2.05 :4pm 09/09 j@P.Kj Ljc:/ 金够拜 金购拜～ # 圣诞 # ootd穿搭  "
+            "金够拜 金购拜~ #圣诞 #ootd穿搭 - 抖音 复制此链接，打开抖音极速版搜索，直接观看视频！")
+HANDLE_2 = ("7.99 w@S.yg MjC:/ 07/23 :9pm 定格让幸福具像化～ # 恋爱 # 旅行 # 南昌  "
+            "定格让幸福具像化~ #恋爱 #旅行 #南昌 - 抖音 复制此链接，打开抖音极速版搜索，直接观看视频！")
+HANDLE_WITH_URL = ("7.43 pda:/ 让你在几秒钟之内记住我  https://v.douyin.com/L5pbfdP/ "
+                   "复制此链接，打开抖音搜索，直接观看视频！")
+
+
+def test_extract_url_from_handle():
+    assert dy_note.extract_url(HANDLE_WITH_URL) == "https://v.douyin.com/L5pbfdP/"
+    assert dy_note.extract_url(HANDLE_1) == ""
+    assert dy_note.extract_url("") == ""
+
+
+def test_looks_like_handle():
+    assert dy_note.looks_like_douyin_handle(HANDLE_1) is True
+    assert dy_note.looks_like_douyin_handle(HANDLE_2) is True
+    # 带链接的口令不当作纯口令（走短链 302 更稳）
+    assert dy_note.looks_like_douyin_handle(HANDLE_WITH_URL) is False
+    assert dy_note.looks_like_douyin_handle("https://www.douyin.com/video/7400000000000000001") is False
+    assert dy_note.looks_like_douyin_handle("") is False
+
+
+def test_keyword_from_handle_strips_noise():
+    kw1 = dy_note.keyword_from_handle(HANDLE_1)
+    kw2 = dy_note.keyword_from_handle(HANDLE_2)
+    assert kw1 == "金够拜 金购拜～", kw1
+    assert kw2 == "定格让幸福具像化～", kw2
+    # 口令头里的时间/日期/随机码不得残留
+    for kw in (kw1, kw2):
+        assert "pm" not in kw and "09/09" not in kw and "07/23" not in kw
+        assert "#" not in kw and "复制此链接" not in kw
+
+
+def test_resolve_input_passthrough_url():
+    assert dy_note.resolve_input(HANDLE_WITH_URL) == "https://v.douyin.com/L5pbfdP/"
+    assert dy_note.resolve_input("https://www.douyin.com/note/7400000000000000001") == \
+        "https://www.douyin.com/note/7400000000000000001"
+
