@@ -249,8 +249,8 @@ def note_images(item):
 
 
 def _extract_id(page_url):
-    m = (re.search(r"/share/(?:note|video)/(\d{15,})", page_url)
-         or re.search(r"/(?:video|note)/(\d{15,})", page_url))
+    m = (re.search(r"/share/(?:slides|note|video)/(\d{15,})", page_url)
+         or re.search(r"/(?:slides|video|note)/(\d{15,})", page_url))
     return m.group(1) if m else None
 
 
@@ -276,7 +276,7 @@ def _probe_direct(url, timeout=12):
     if ttwid:
         headers["Cookie"] = "ttwid=" + ttwid
     item = None
-    for kind in ("note", "video"):
+    for kind in ("slides", "note", "video"):
         try:
             r = requests.get("https://www.iesdouyin.com/share/" + kind + "/" + str(vid) + "/",
                              headers=headers, timeout=timeout)
