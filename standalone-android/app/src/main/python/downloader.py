@@ -1408,7 +1408,8 @@ def _douyin_direct(url, dl_dir, progress_callback=None):
         # 完全绕开 WebView 渲染——抖音风控已能识别自动化 WebView，resolve 25s 必败（Tester 99644f2 复验实锤）
         page_url = _ixigua_shortlink_resolve(url)  # v.douyin.com 短链先 302 展开（无风险，纯 302）
         vid = None
-        m = re.search(r"/share/(?:video|note)/(\d{15,})", page_url) or re.search(r"/video/(\d{15,})", page_url)
+        m = (re.search(r"/share/(?:slides|video|note)/(\d{15,})", page_url)
+             or re.search(r"/(?:slides|video|note)/(\d{15,})", page_url))
         if m:
             vid = m.group(1)
             _douyin_log(f"video_id from 302 url: {vid[:26]}...")
@@ -4383,6 +4384,28 @@ def analyze_url(url):
             })
     except Exception:
         pass
+    # 抖音短链/分享文案：先解析落点判形态。图文作品(note/slides)落点若不是 /video/，
+    # 误判成视频会掉进视频管线（yt-dlp 不支持 www.douyin.com/note/）直接失败。
+    try:
+        import dy_note as _dyn2
+        _u = _dyn2.extract_url(url)
+        if _u and ("douyin.com" in _u or "iesdouyin.com" in _u) and "/video/" not in _u:
+            _inf = _dyn2.probe(_u, timeout=5)
+            if _inf and _inf.get("kind") == "note":
+                _n = len(_inf.get("images") or [])
+                _douyin_log("analyze: short link -> note/slides, is_image=True, imgs=" + str(_n))
+                return _safe_json({
+                    "success": True,
+                    "title": (_inf.get("title") or "抖音图文")[:40],
+                    "duration": 0,
+                    "uploader": _inf.get("author") or "",
+                    "thumbnail": "",
+                    "formats_count": _n,
+                    "ext": "jpg",
+                    "is_image": True,
+                })
+    except Exception as e:
+        _douyin_log("analyze: shortlink probe " + type(e).__name__ + ": " + str(e)[:80])
     url = normalize_url(_dy_pre(url))
     try:
         from yt_dlp import YoutubeDL
