@@ -115,14 +115,31 @@ def resolve_input(text):
     return url
 
 
+def raw_search_keyword(text):
+    """整段口令原文（仅去掉链接与尾部署召）—— 抖音搜索对完整口令串的召回
+    往往比清洗后的短关键词更准（口令头里的随机码是它的识别锚点）。"""
+    t = _URL_RE.sub(" ", text or "")
+    t = _HANDLE_TAIL_RE.sub(" ", t)
+    return re.sub(r"\s+", " ", t).strip()[:120]
+
+
 def candidate_ids(text):
-    """口令文本 → 候选 aweme_id 列表（记忆化，供 probe 逐条比对标题）"""
+    """口令文本 → 候选 aweme_id 列表（记忆化）。
+
+    两路检索：① 整段口令原文；② 清洗后的短关键词。合并去重，扩大召回面。
+    """
     t = (text or "").strip()
     if t in _IDS_CACHE:
         return _IDS_CACHE[t]
-    kw = keyword_from_handle(t)
-    ids = search_ids(kw) if kw else []
+    ids = []
+    for kw in (raw_search_keyword(t), keyword_from_handle(t)):
+        if not kw:
+            continue
+        for x in search_ids(kw):
+            if x not in ids:
+                ids.append(x)
     _IDS_CACHE[t] = ids
+    log("merged candidates: " + str(len(ids)))
     return ids
 
 
