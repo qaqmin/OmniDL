@@ -62,7 +62,7 @@ object DouyinSearchResolver {
                 val wv = createWebView()
                 activeWebView = wv
                 val q = URLEncoder.encode(keyword, "UTF-8")
-                attachAndLoad(wv, "https://www.douyin.com/search/$q")
+                attachAndLoad(wv, "https://www.douyin.com/search/$q?type=general")
             } catch (t: Throwable) {
                 android.util.Log.w(TAG, "webview setup failed: ${t.message}")
                 latch.countDown()
@@ -71,6 +71,9 @@ object DouyinSearchResolver {
 
         val ok = latch.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)
         val aid = resultRef.get()
+        if (aid == null) {
+            activeWebView?.let { wv -> mainHandler.post { snapshot(wv, "timeout") } }
+        }
         android.util.Log.d(TAG, "search done=$ok aid=${aid?.take(22)}")
         return aid
     }
@@ -115,6 +118,7 @@ object DouyinSearchResolver {
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
+                snapshot(view, "finished")
                 probe(view)
             }
         }
@@ -153,6 +157,25 @@ object DouyinSearchResolver {
             latchRef.get()?.countDown()
         }
     }
+
+    /** 诊断快照：页面标题 + 正文前 180 字（判断是登录墙、验证码还是无结果） */
+    private fun snapshot(wv: WebView, tag: String) {
+        if (destroyed.get()) return
+        try {
+            wv.evaluateJavascript(SNAP_JS) { s ->
+                if (!s.isNullOrBlank()) {
+                    android.util.Log.d(TAG, "snapshot[$tag] " + s.take(240))
+                }
+            }
+        } catch (t: Throwable) {
+            android.util.Log.d(TAG, "snapshot skipped: ${t.message}")
+        }
+    }
+
+    /** 无反斜杠写法：换行用 String.fromCharCode(10)，避开多层转义 */
+    private val SNAP_JS = "(function(){try{var t=document.title||'';" +
+        "var b=(document.body.innerText||'').split(String.fromCharCode(10)).join(' ').slice(0,180);" +
+        "return t+' | '+b;}catch(e){return ''}})()"
 
     /** 搜索结果里作品链接的 href 列表（换行分隔，保持体积小） */
     private val PROBE_JS = "(function(){try{var out=[];var as=document.querySelectorAll('a[href]');" +

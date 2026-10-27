@@ -70,3 +70,6 @@ tests/_douyin_*.py
 tests/_ixigua_*.py
 tests/_probe_*.py
 _px_ugoira_tmp/
+
+# 云构建取回产物（勿入库）
+artifacts/
