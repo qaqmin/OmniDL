@@ -5822,3 +5822,22 @@ def detect_platform(url):
             if domain in url_lower:
                 return _safe_json({"platform": platform, "is_image": is_image_url(url)})
     return _safe_json({"platform": "unknown", "is_image": is_image_url(url)})
+
+
+def is_douyin_handle(text):
+    """供 Kotlin 判定输入是否「抖音纯文本口令」（纯本地，无网络，毫秒级）"""
+    try:
+        import dy_note
+        return "1" if dy_note.looks_like_douyin_handle(text) else "0"
+    except Exception:
+        return "0"
+
+
+def douyin_candidates(text):
+    """供 Kotlin 取抖音口令候选列表（JSON 数组串；含搜索+逐条探测，约 20s，须在 IO 线程）"""
+    try:
+        import dy_note
+        return json.dumps(dy_note.list_candidates(text), ensure_ascii=False)
+    except Exception as e:
+        _douyin_log("douyin_candidates: " + type(e).__name__ + ": " + str(e)[:120])
+        return "[]"

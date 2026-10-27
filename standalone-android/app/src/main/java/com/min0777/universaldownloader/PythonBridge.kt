@@ -3,6 +3,7 @@ package com.min0777.universaldownloader
 import android.content.Context
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -54,6 +55,25 @@ object PythonBridge {
             }
         }
         return sb.toString()
+    }
+
+
+    /** 抖音纯文本口令判定（纯本地字符串匹配，无网络，可直接在任意线程调用） */
+    fun isDouyinHandle(text: String): Boolean {
+        return try {
+            getModule().callAttr("is_douyin_handle", text).toString() == "1"
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /** 抖音口令候选列表（搜索 + 逐条探测，约 20s，必须在 IO 线程调用） */
+    fun douyinCandidates(text: String): JSONArray {
+        return try {
+            JSONArray(getModule().callAttr("douyin_candidates", text).toString())
+        } catch (e: Exception) {
+            JSONArray()
+        }
     }
 
     /**

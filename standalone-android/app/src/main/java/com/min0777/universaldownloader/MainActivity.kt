@@ -12,6 +12,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.view.View
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
@@ -370,9 +371,65 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** 抖音口令候选点选：搜索召回 + 逐条探测标题/图数/作者，用户点哪条下哪条 */
+    private fun showCandidateDialog(text: String) {
+        isDownloading = true
+        binding.progressBar.visibility = View.VISIBLE
+        binding.layoutProgress.visibility = View.VISIBLE
+        binding.tvProgress.text = "解析口令候选..."
+        binding.btnDownload.isEnabled = false
+        addLog("---")
+        addLog("抖音口令：搜索候选作品（约 20s）...")
+        lifecycleScope.launch {
+            try {
+                val arr = withContext(Dispatchers.IO) { PythonBridge.douyinCandidates(text) }
+                hideProgress()
+                isDownloading = false
+                binding.btnDownload.isEnabled = true
+                if (arr.length() == 0) {
+                    addLog("✗ 口令候选为空（未登录抖音 / 触发验证码 / 搜索无结果）")
+                    Toast.makeText(this@MainActivity,
+                        "口令解析失败：先在本 App 内登录抖音，或改用含 v.douyin.com 的分享链接",
+                        Toast.LENGTH_LONG).show()
+                    return@launch
+                }
+                val labels = Array(arr.length()) { i ->
+                    val o = arr.getJSONObject(i)
+                    val t = o.optString("title").replace("
+", " ").ifBlank { "(无标题)" }
+                    val n = o.optInt("imgs", 0)
+                    val author = o.optString("author").ifBlank { "?" }
+                    val kindLabel = if (o.optString("kind") == "note") "图文 " + n + " 张" else "视频"
+                    kindLabel + " ｜ " + author + " ｜ " + t.take(26)
+                }
+                addLog("候选 " + arr.length() + " 条，等待选择")
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("选择要下载的作品（" + arr.length() + " 条）")
+                    .setItems(labels) { _, which ->
+                        val aid = arr.getJSONObject(which).optString("aid")
+                        addLog("选中候选: " + aid)
+                        startDownload("https://www.iesdouyin.com/share/note/" + aid + "/")
+                    }
+                    .setNegativeButton("取消", null)
+                    .show()
+            } catch (e: Exception) {
+                hideProgress()
+                isDownloading = false
+                binding.btnDownload.isEnabled = true
+                addLog("✗ 口令候选异常: " + e.message)
+            }
+        }
+    }
+
     private fun startDownload(url: String) {
         if (isDownloading) {
             Toast.makeText(this, "正在下载中，请等待完成", Toast.LENGTH_SHORT).show()
+            return
+        }
+        // 抖音极速版纯文本口令（无链接/无 ID）：口令只能靠搜索近似定位，
+        // 直接下会命中同名作品 —— 先列候选让用户点选，绝不猜。
+        if (PythonBridge.isDouyinHandle(url)) {
+            showCandidateDialog(url)
             return
         }
         isDownloading = true

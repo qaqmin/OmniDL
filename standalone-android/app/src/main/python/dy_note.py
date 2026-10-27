@@ -301,6 +301,7 @@ def _probe_direct(url, timeout=12):
         "title": (item.get("desc") or "").strip(),
         "kind": "note" if imgs else "video",
         "images": imgs,
+        "author": ((item.get("author") or {}).get("nickname") or ""),
     }
 
 
@@ -534,3 +535,30 @@ def probe(url, timeout=12):
     log("probe: no acceptable candidate")
     return None
 
+
+
+def list_candidates(text, limit=10, timeout=10):
+    """口令文本 → 候选作品列表（供 App 弹窗点选）。
+
+    返回 [{'aid','title','imgs','kind','author'}]，图文优先、图多优先。
+    口令无法精确还原作品，候选点选是唯一不会下错的方式。
+    """
+    ids = candidate_ids(text)
+    if not ids:
+        log("list_candidates: no candidates")
+        return []
+    out = []
+    for aid in ids[:limit]:
+        info = _probe_direct("https://www.iesdouyin.com/share/note/" + str(aid) + "/", timeout)
+        if not info:
+            continue
+        out.append({
+            "aid": info.get("vid") or str(aid),
+            "title": (info.get("title") or "").strip(),
+            "imgs": len(info.get("images") or []),
+            "kind": info.get("kind") or "video",
+            "author": info.get("author") or "",
+        })
+    out.sort(key=lambda x: (0 if x.get("kind") == "note" else 1, -int(x.get("imgs") or 0)))
+    log("list_candidates: " + str(len(out)) + " item(s)")
+    return out
