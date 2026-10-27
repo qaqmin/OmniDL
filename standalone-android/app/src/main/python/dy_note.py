@@ -75,7 +75,7 @@ def keyword_from_handle(text):
     return kw[:60]
 
 
-def search_ids(keyword, limit=8):
+def search_ids(keyword, limit=30):
     """调 Kotlin DouyinSearchResolver 搜索，返回候选 aweme_id 列表（逗号串解析）"""
     if not keyword:
         return []
@@ -488,13 +488,17 @@ def probe(url, timeout=12):
     best_note_score = -1.0
     best_any = None
     best_any_score = -1.0
-    for aid in ids[:8]:
+    for aid in ids[:10]:
         info = _probe_direct("https://www.iesdouyin.com/share/note/" + str(aid) + "/", timeout)
         if not info:
             continue
         score = _overlap(kw, info.get("title") or "")
+        # 图集/实况提权：同等文案下多图作品更可能是目标（单图/视频不占优）
+        n_img = len(info.get("images") or [])
+        if info.get("kind") == "note":
+            score += 0.03 * min(n_img, 9)
         log("cand " + str(aid) + " score=" + str(round(score, 2)) + " kind=" + str(info.get("kind"))
-            + " title=" + (info.get("title") or "")[:16])
+            + " imgs=" + str(n_img) + " title=" + (info.get("title") or "")[:14])
         if score > best_any_score:
             best_any, best_any_score = info, score
         if info.get("kind") == "note" and score > best_note_score:

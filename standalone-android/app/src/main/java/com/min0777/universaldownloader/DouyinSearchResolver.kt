@@ -132,6 +132,23 @@ object DouyinSearchResolver {
             }
         }
         mainHandler.postDelayed(poll, 2500)
+        // 首屏只召回少量结果：每 1.5s 滚一屏，边滚边探（滚 6 屏约覆盖 30 条）
+        var scrolls = 0
+        val scroll = object : Runnable {
+            override fun run() {
+                if (done.get() || destroyed.get() || scrolls++ > 6) return
+                try {
+                    wv.evaluateJavascript(
+                        "window.scrollBy(0, Math.floor(window.innerHeight * 0.9));", null
+                    )
+                } catch (t: Throwable) {
+                    android.util.Log.d(TAG, "scroll skipped: ${'$'}{t.message}")
+                }
+                probe(wv)
+                mainHandler.postDelayed(this, 1500)
+            }
+        }
+        mainHandler.postDelayed(scroll, 5000)
     }
 
     /** 从 DOM 里抓所有作品链接（SPA 渲染后 a[href] 才出现） */
@@ -179,9 +196,9 @@ object DouyinSearchResolver {
     /** 搜索结果里作品链接的 href 列表（换行分隔，保持体积小） */
     private val PROBE_JS = "(function(){try{var h=document.documentElement.innerHTML||'';" +
         "var re=new RegExp('(video|note|slides)/([0-9]{15,25})','g');" +
-        "var out=[],m;while((m=re.exec(h))!==null){if(out.indexOf(m[2])<0)out.push(m[2]);if(out.length>=8)break;}" +
+        "var out=[],m;while((m=re.exec(h))!==null){if(out.indexOf(m[2])<0)out.push(m[2]);if(out.length>=30)break;}" +
         "if(out.length===0){var re2=new RegExp('aweme_id[^0-9]{1,12}([0-9]{15,25})','g');" +
-        "while((m=re2.exec(h))!==null){if(out.indexOf(m[1])<0)out.push(m[1]);if(out.length>=8)break;}}" +
+        "while((m=re2.exec(h))!==null){if(out.indexOf(m[1])<0)out.push(m[1]);if(out.length>=30)break;}}" +
         "return out.join(',');}catch(e){return ''}})()"
 
     @JvmStatic
