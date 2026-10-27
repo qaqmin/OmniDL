@@ -1,0 +1,343 @@
+# -*- coding: utf-8 -*-
+"""抖音图文 / 实况照片专管线（独立模块，供 downloader.download_image 调用）。
+
+抖音作品两类：视频（video.play_addr）与图文（aweme_type 68 / images[]）。
+分享页同构：iesdouyin.com/share/{note|video}/{aweme_id}/，_ROUTER_DATA 内 loaderData
+的 key 是字面量 "note_(id)/page" / "video_(id)/page"（占位符，不含真 id）。item 两种：
+  A 老形态 item.images[]
+  B 新形态 item.image_post_info.images[]
+带 video 轨的图 = 实况照片。本模块按原图档直下图片 + 实况轨 mp4，并合成 Motion Photo
+（JPEG + APP1 XMP MicroVideo + 尾挂 MP4，Google 规范）；分离的 _live.mp4 同时保留，
+厂商相册不认动态照片时动态内容也不会丢。
+"""
+import json
+import os
+import re
+import struct
+
+UA_PAGE = ("Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 "
+           "(KHTML, like Gecko) Chrome/125.0.0.0 Mobile Safari/537.36")
+UA_PLAY = "com.ss.android.ugc.aweme/110101"
+REFERER = "https://www.douyin.com/"
+
+
+def log(msg):
+    try:
+        print("[dy_note] " + str(msg), flush=True)
+    except Exception:
+        pass
+
+
+def shortlink_resolve(url, timeout=15):
+    """v.douyin.com 短链 302 展开（纯 302，无风控），返回落点 URL"""
+    try:
+        import requests
+        r = requests.get(url, headers={"User-Agent": UA_PAGE}, allow_redirects=True, timeout=timeout)
+        return r.url or url
+    except Exception as e:
+        log("shortlink fail: " + type(e).__name__)
+        return url
+
+
+def fetch_ttwid(timeout=15):
+    """ttwid 免签名领取（share 页 _ROUTER_DATA 的钥匙），失败返回空串"""
+    try:
+        import requests
+        r = requests.post(
+            "https://ttwid.bytedance.com/ttwid/union/register/",
+            json={"region": "cn", "aid": 1768, "needFid": False,
+                  "service": "www.iesdouyin.com",
+                  "migrate_info": {"ticket": "", "source": "node"},
+                  "cbUrlProtocol": "https", "union": True},
+            timeout=timeout,
+        )
+        try:
+            return r.cookies.get("ttwid") or ""
+        except Exception:
+            return ""
+    except Exception as e:
+        log("ttwid fail: " + type(e).__name__)
+        return ""
+
+
+def items_from_html(html):
+    """从 share 页 HTML 提 _ROUTER_DATA 内所有 item_list（note/video 两种 key 都收）"""
+    if not html or "_ROUTER_DATA" not in html:
+        return []
+    m = re.search(r"window\._ROUTER_DATA\s*=\s*(\{.*?\})\s*</script>", html, re.S)
+    if not m:
+        return []
+    try:
+        router = json.loads(m.group(1))
+    except Exception:
+        log("router json parse fail")
+        return []
+    out = []
+    for _k, v in (router.get("loaderData") or {}).items():
+        if not isinstance(v, dict):
+            continue
+        items = ((v.get("videoInfoRes") or {}).get("item_list")) or []
+        if isinstance(items, list):
+            out.extend([x for x in items if isinstance(x, dict)])
+    return out
+
+
+def note_images(item):
+    """归一化图文条目 → [{urls, video_urls}]，兼容老 images[] 与新 image_post_info"""
+    imgs = item.get("images") or []
+    if not imgs:
+        imgs = ((item.get("image_post_info") or {}).get("images")) or []
+    out = []
+    for im in imgs:
+        if not isinstance(im, dict):
+            continue
+        urls = [u for u in (im.get("url_list") or [])
+                if isinstance(u, str) and u.startswith("http")]
+        if not urls:
+            disp = im.get("display_image") or {}
+            urls = [u for u in (disp.get("url_list") or [])
+                    if isinstance(u, str) and u.startswith("http")]
+        if not urls:
+            owm = im.get("owner_watermark_image") or {}
+            urls = [u for u in (owm.get("url_list") or [])
+                    if isinstance(u, str) and u.startswith("http")]
+        vurls = []
+        v = im.get("video") or {}
+        for k in ("play_addr", "play_addr_h264", "play_addr_265"):
+            addr = v.get(k) or {}
+            vurls += [u for u in (addr.get("url_list") or [])
+                      if isinstance(u, str) and u.startswith("http")]
+        out.append({"urls": urls, "video_urls": vurls})
+    return out
+
+
+def _extract_id(page_url):
+    m = (re.search(r"/share/(?:note|video)/(\d{15,})", page_url)
+         or re.search(r"/(?:video|note)/(\d{15,})", page_url))
+    return m.group(1) if m else None
+
+
+def probe(url, timeout=12):
+    """探测作品形态 → {'vid','title','kind':'note'|'video','images':[...]} / None"""
+    import requests
+    page_url = shortlink_resolve(url)
+    vid = _extract_id(page_url)
+    if not vid:
+        # 兜底：WebView 渲染（仅 App 内可用；PC/测试环境会 ImportError）
+        try:
+            from com.min0777.universaldownloader import DouyinWebViewResolver
+            target = page_url if "iesdouyin.com/share" in page_url else url
+            vid = DouyinWebViewResolver.resolve(target)
+            DouyinWebViewResolver.cleanup()
+        except Exception:
+            vid = None
+    if not vid:
+        log("no aweme_id")
+        return None
+    ttwid = fetch_ttwid()
+    headers = {"User-Agent": UA_PAGE}
+    if ttwid:
+        headers["Cookie"] = "ttwid=" + ttwid
+    item = None
+    for kind in ("note", "video"):
+        try:
+            r = requests.get("https://www.iesdouyin.com/share/" + kind + "/" + str(vid) + "/",
+                             headers=headers, timeout=timeout)
+        except Exception as e:
+            log(kind + " page fail: " + type(e).__name__)
+            continue
+        items = items_from_html(r.text)
+        if not items:
+            continue
+        pick = next((x for x in items if str(x.get("aweme_id")) == str(vid)), items[0])
+        if note_images(pick):
+            item = pick
+            break
+        if item is None:
+            item = pick
+    if not item:
+        log("router item empty (ttwid rejected?)")
+        return None
+    imgs = note_images(item)
+    return {
+        "vid": str(vid),
+        "title": (item.get("desc") or "").strip(),
+        "kind": "note" if imgs else "video",
+        "images": imgs,
+    }
+
+
+def _sniff_ext(head):
+    """按首块魔数判真实类型（抖音 CDN 的 content-type 不可信）"""
+    if head[:3] == bytes([0xFF, 0xD8, 0xFF]):
+        return "jpg"
+    if head[:8] == bytes([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]):
+        return "png"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "webp"
+    if head[:4] == b"GIF8":
+        return "gif"
+    if head[4:8] == b"ftyp":
+        return "mp4"
+    if head[4:8] in (b"heic", b"mif1", b"heix"):
+        return "heic"
+    return ""
+
+
+def _http_download(url, filepath, headers, tries=2):
+    """流式下载到 filepath，成功返回 True"""
+    import requests
+    for _ in range(tries):
+        try:
+            with requests.get(url, headers=headers, stream=True, timeout=30) as r:
+                r.raise_for_status()
+                with open(filepath, "wb") as f:
+                    for chunk in r.iter_content(65536):
+                        if chunk:
+                            f.write(chunk)
+            return os.path.getsize(filepath) > 0
+        except Exception as e:
+            log("http fail: " + type(e).__name__ + " " + str(e)[:80])
+            try:
+                if os.path.exists(filepath):
+                    os.remove(filepath)
+            except Exception:
+                pass
+    return False
+
+
+def _fetch(urls, base_path, headers, min_bytes=1024):
+    """按候选 URL 依次试；验魔数 + 尺寸门后落成 base_path.<ext>"""
+    for u in urls:
+        tmp = base_path + ".part"
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+            if not _http_download(u, tmp, headers):
+                continue
+            with open(tmp, "rb") as f:
+                head = f.read(12)
+            ext = _sniff_ext(head)
+            if not ext:
+                log("bad magic " + repr(head[:8]) + ", skip")
+                os.remove(tmp)
+                continue
+            if os.path.getsize(tmp) < min_bytes:
+                log("too small " + str(os.path.getsize(tmp)) + "B, skip")
+                os.remove(tmp)
+                continue
+            final = base_path + "." + ext
+            os.replace(tmp, final)
+            return final
+        except Exception as e:
+            log("fetch " + type(e).__name__ + ": " + str(e)[:80])
+            try:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+            except Exception:
+                pass
+    return None
+
+
+def make_motion_photo(jpg_path, mp4_path, out_path):
+    """JPEG + APP1 XMP(MicroVideo) + 尾挂 MP4 → Motion Photo 单文件"""
+    try:
+        with open(jpg_path, "rb") as f:
+            jpg = f.read()
+        with open(mp4_path, "rb") as f:
+            mp4 = f.read()
+        if jpg[:3] != bytes([0xFF, 0xD8, 0xFF]) or mp4[4:8] != b"ftyp":
+            log("motion bad input magic")
+            return False
+        xmp = ('<?xpacket begin="' + chr(0xFEFF) + '" id="W5M0MpCehiHzreSzNTczkc9d"?>'
+               '<x:xmpmeta xmlns:x="adobe:ns:meta/">'
+               '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+               '<rdf:Description rdf:about="" xmlns:GCamera="http://ns.google.com/photos/1.0/camera/"'
+               ' GCamera:MicroVideo="1" GCamera:MicroVideoVersion="1"'
+               ' GCamera:MicroVideoOffset="' + str(len(mp4)) + '"'
+               ' GCamera:MicroVideoPresentationTimestampUs="1500000"/>'
+               '</rdf:RDF></x:xmpmeta><?xpacket end="w"?>')
+        payload = b"http://ns.adobe.com/xap/1.0/" + bytes([0]) + xmp.encode("utf-8")
+        seg = bytes([0xFF, 0xE1]) + struct.pack(">H", len(payload) + 2) + payload
+        with open(out_path, "wb") as f:
+            f.write(jpg[:2])
+            f.write(seg)
+            f.write(jpg[2:])
+            f.write(mp4)
+        return os.path.getsize(out_path) == len(jpg) + len(seg) + len(mp4)
+    except Exception as e:
+        log("motion fail: " + type(e).__name__ + ": " + str(e)[:120])
+        return False
+
+
+def _safe_name(title, fallback):
+    s = "".join(c if (c.isalnum() or c in "-_") else "_" for c in (title or ""))
+    s = s.strip("_")[:36]
+    return s or fallback
+
+
+def download_note(url, dl_dir, progress_callback=None, cookie=""):
+    """抖音图文批量下载（图片 + 实况轨 mp4 + Motion Photo 合成）。
+
+    返回 dict（供调用方 _safe_json 包装）；非图文或无产物返回 None。
+    """
+    info = probe(url)
+    if not info or info.get("kind") != "note":
+        log("not a note work")
+        return None
+    imgs = info.get("images") or []
+    vid = info.get("vid") or ""
+    title = info.get("title") or ""
+    safe = _safe_name(title, "dy_" + vid[-8:])
+    headers = {"User-Agent": UA_PAGE, "Referer": REFERER}
+    if cookie:
+        headers["Cookie"] = cookie
+    total_n = len(imgs)
+    files = []
+    live_n = 0
+    for i, im in enumerate(imgs, 1):
+        if progress_callback:
+            try:
+                progress_callback(min(96, int((i - 1) * 96 / max(total_n, 1))), "图片 " + str(i) + "/" + str(total_n))
+            except Exception:
+                pass
+        base = os.path.join(dl_dir, "UD_dy_" + safe + "_" + str(i).zfill(2))
+        pic = _fetch(im.get("urls") or [], base, headers)
+        if not pic:
+            log("image " + str(i) + " failed")
+            continue
+        files.append(pic)
+        if im.get("video_urls"):
+            live = _fetch(im["video_urls"], base + "_live", headers, min_bytes=20 * 1024)
+            if live:
+                files.append(live)
+                live_n += 1
+                if pic.lower().endswith((".jpg", ".jpeg")) and live.lower().endswith(".mp4"):
+                    merged = base + ".motion.jpg"
+                    if make_motion_photo(pic, live, merged):
+                        try:
+                            os.replace(merged, pic)
+                            log("motion ok: " + os.path.basename(pic))
+                        except Exception:
+                            pass
+    if not files:
+        log("no file saved")
+        return None
+    total = sum(os.path.getsize(x) for x in files)
+    if progress_callback:
+        try:
+            progress_callback(100, "已保存 " + str(len(files)) + " 个文件")
+        except Exception:
+            pass
+    log("done: " + str(len(files)) + " file(s), " + str(round(total / 1048576, 1)) + "MB, live=" + str(live_n))
+    return {
+        "success": True,
+        "files": files,
+        "filename": "dy_" + safe + " (" + str(len(files)) + "文件)",
+        "path": files[0],
+        "size_mb": round(total / (1024 * 1024), 2),
+        "needs_remux": False,
+        "title": title or safe,
+        "platform": "douyin",
+        "note": "抖音图文 " + str(total_n) + " 图 / 实况 " + str(live_n) + " 条（动图已合成 Motion Photo）",
+    }

@@ -4547,6 +4547,7 @@ def analyze_url(url):
         if ("douyin.com" in domain or "iesdouyin.com" in domain or "ixigua.com" in domain):
             label = "西瓜视频" if "ixigua.com" in domain else "抖音视频"
             title = label
+            is_img = False
             try:
                 # 尽力补可读标题：短链 302 展开（纯 302 无风控），失败不影响放行
                 page_url = _ixigua_shortlink_resolve(url)
@@ -4556,6 +4557,29 @@ def analyze_url(url):
                     if "xg/video" in page_url:
                         label = "西瓜视频"  # v.douyin.com 落点 xg/video = 西瓜分享码
                     title = f"{label}_{m.group(1)}"
+                # 图文/实况判定：note 作品必须走图片管线（返回 is_image=True 前端才会调
+                # download_image），否则视频管线拿不到 play_addr 必空。落点已带 /note/
+                # 直接判定（零成本）；其余形态再探测一次，失败按视频处理不影响放行。
+                if "ixigua" not in domain:
+                    if "/note/" in page_url:
+                        is_img = True
+                        label = "抖音图文"
+                    else:
+                        try:
+                            import dy_note
+                            _info = dy_note.probe(url, timeout=8)
+                            if _info:
+                                if _info.get("kind") == "note":
+                                    is_img = True
+                                    label = "抖音图文"
+                                if _info.get("title"):
+                                    title = _info.get("title")[:60]
+                                    if is_img:
+                                        label = "抖音图文"
+                        except Exception:
+                            pass
+                    if is_img:
+                        title = title if label in title else f"{label}_{title}"[:60]
             except Exception:
                 pass
             return _safe_json({
@@ -4565,7 +4589,8 @@ def analyze_url(url):
                 "uploader": "",
                 "thumbnail": "",
                 "formats_count": 1,
-                "ext": "mp4",
+                "ext": "jpg" if is_img else "mp4",
+                "is_image": is_img,
             })
 
         # 91porna 特殊处理：识别阶段不跑 yt-dlp（yt-dlp 不支持，必失败 → btnDownload
@@ -5506,6 +5531,24 @@ def download_image(url, progress_callback=None):
                 "error": "贴吧下载失败：" + (_tb_last_error or "贴子可能已删除或网络受限"),
             })
 
+
+        # 抖音图文 / 实况照片：note 作品的 images[] + 实况轨 mp4 由独立模块 dy_note 处理
+        # （图片原图档 + _live.mp4 + Motion Photo 合成）。图片 CDN 直链不走这里。
+        if ("douyin.com" in url or "iesdouyin.com" in url) and not is_image_url(url):
+            dyres = None
+            try:
+                import dy_note
+                dy_cookie = _get_cookies("douyin.com") or ""
+                dyres = dy_note.download_note(url, dl_dir, progress_callback, dy_cookie)
+            except Exception as e:
+                _douyin_log("download_image: dy_note exception " + type(e).__name__ + ": " + str(e)[:120])
+            if dyres:
+                return _safe_json(dyres)
+            _douyin_log("download_image: dy_note failed, stop fallback")
+            return _safe_json({
+                "success": False,
+                "error": "抖音图文解析失败：可能是纯视频作品（请用视频下载）、作品已删除或触发风控",
+            })
 
         # Instagram 帖子/Reels 链接：先 _ig_download（yt-dlp carousel 统一处理），
         # 失败（纯图片帖 yt-dlp 无视频格式）→ og:image 兜底（HTML 内嵌无登录直链，
