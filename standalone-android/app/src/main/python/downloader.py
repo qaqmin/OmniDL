@@ -1371,15 +1371,20 @@ def _douyin_is_share(url):
             or re.search(r'douyin\.com/(?:video/)?\d{15,}', url) is not None)
 
 
-def _dy_pre(text):
+def _dy_pre(text, allow_search=True):
     """抖音口令文本 → canonical URL（含短链直接返回；纯口令走 App 内 WebView 搜索）。
 
     非口令输入原样返回，其它平台零影响。解析结果在 dy_note 内记忆化，
     analyze/download 两次调用不会各搜一遍。
+    allow_search=False 时只做"是不是口令"的判定不动网络——analyze 阶段有 25s
+    识别守护，WebView 搜索必然撞超时，真解析一律留到 download（180s 守护）。
     """
     try:
         import dy_note
         if dy_note.looks_like_douyin_handle(text):
+            if not allow_search:
+                _douyin_log("pre: handle text, defer search to download")
+                return text
             u = dy_note.resolve_input(text)
             if u:
                 _douyin_log("pre: handle resolved -> " + u[:70])
@@ -4362,6 +4367,24 @@ def _ytdlp_base_opts():
 # ========== 核心功能 ==========
 
 def analyze_url(url):
+    # 抖音纯文本口令：识别阶段不搜（25s 守护必超时），直接乐观放行，
+    # 真实解析（WebView 搜索 + 作品形态探测）留到 download 阶段。
+    try:
+        import dy_note as _dyn
+        if _dyn.looks_like_douyin_handle(url):
+            _douyin_log("analyze: douyin handle text, defer to download")
+            return _safe_json({
+                "success": True,
+                "title": "抖音图文/实况（口令）",
+                "duration": 0,
+                "uploader": "",
+                "thumbnail": "",
+                "formats_count": 1,
+                "ext": "jpg",
+                "is_image": True,
+            })
+    except Exception:
+        pass
     url = normalize_url(_dy_pre(url))
     try:
         from yt_dlp import YoutubeDL
