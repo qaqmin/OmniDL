@@ -1372,24 +1372,22 @@ def _douyin_is_share(url):
 
 
 def _dy_pre(text, allow_search=True):
-    """抖音口令文本 → canonical URL（含短链直接返回；纯口令走 App 内 WebView 搜索）。
+    """抖音分享文本前置处理。
 
-    非口令输入原样返回，其它平台零影响。解析结果在 dy_note 内记忆化，
-    analyze/download 两次调用不会各搜一遍。
-    allow_search=False 时只做"是不是口令"的判定不动网络——analyze 阶段有 25s
-    识别守护，WebView 搜索必然撞超时，真解析一律留到 download（180s 守护）。
+    - 含链接的分享文案（口令+短链混排）：抽出 http(s) URL；
+    - 极速版纯文本口令（无链接）：**原样透传**——候选必须按文案相似度打分，
+      这一步在 dy_note.probe/download_note 内部做，这里替换会把广告位当结果。
+    非抖音输入原样返回，其它平台零影响。
     """
     try:
         import dy_note
         if dy_note.looks_like_douyin_handle(text):
-            if not allow_search:
-                _douyin_log("pre: handle text, defer search to download")
-                return text
-            u = dy_note.resolve_input(text)
-            if u:
-                _douyin_log("pre: handle resolved -> " + u[:70])
-                return u
-            _douyin_log("pre: handle unresolved, keep raw text")
+            _douyin_log("pre: douyin handle text, defer to dy_note")
+            return text
+        u = dy_note.extract_url(text)
+        if u and u != text and ("douyin.com" in u or "iesdouyin.com" in u):
+            _douyin_log("pre: url extracted -> " + u[:70])
+            return u
     except Exception as e:
         _douyin_log("pre: " + type(e).__name__ + ": " + str(e)[:100])
     return text
@@ -5521,8 +5519,27 @@ def download_image(url, progress_callback=None):
     try:
         import requests as req, hashlib
 
-        url = _dy_pre(url)
         dl_dir = get_download_dir()
+
+        # 抖音极速版纯文本口令（无链接）：搜索候选 + 文案相似度匹配 + 图文/实况批量，
+        # 全程在 dy_note 内完成（本函数下面对域名分支的判断对口令文本不成立）。
+        try:
+            import dy_note as _dyn
+            if _dyn.looks_like_douyin_handle(url):
+                _douyin_log("download_image: douyin handle -> dy_note")
+                _dyres = _dyn.download_note(url, dl_dir, progress_callback,
+                                            _get_cookies("douyin.com") or "")
+                if _dyres:
+                    return _safe_json(_dyres)
+                return _safe_json({
+                    "success": False,
+                    "error": "抖音口令解析失败：先在 App 内用「抖音登录」登录一次，"
+                             "或改贴含 v.douyin.com 短链的分享文本",
+                })
+        except Exception as e:
+            _douyin_log("download_image: dy_note handle path " + type(e).__name__ + ": " + str(e)[:120])
+
+        url = _dy_pre(url)
 
         # 微信图文整页链接：走 _wx_download（picture_page_info_list → 原图+实况配对）
         if "mp.weixin.qq.com" in url:

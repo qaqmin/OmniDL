@@ -28,6 +28,7 @@ _URL_RE = re.compile(r"https?://[^\s\u3000]+")
 _HANDLE_HEAD_RE = re.compile(r"^\s*[0-9]+(?:\.[0-9]+)?\s+.*?[:\uff1a]/\s*")
 _HANDLE_TAIL_RE = re.compile(r"(?:\u590d\u5236\u6b64\u94fe\u63a5|\u6253\u5f00\u6296\u97f3|\u76f4\u63a5\u89c2\u770b|\u957f\u6309\u590d\u5236).*$")
 _HANDLE_CACHE = {}
+_IDS_CACHE = {}
 
 
 def extract_url(text):
@@ -67,11 +68,26 @@ def keyword_from_handle(text):
     return t[:60]
 
 
-def resolve_input(text):
-    """口令/文本 → 抖音 canonical URL。
+def search_ids(keyword, limit=8):
+    """调 Kotlin DouyinSearchResolver 搜索，返回候选 aweme_id 列表（逗号串解析）"""
+    if not keyword:
+        return []
+    try:
+        from com.min0777.universaldownloader import DouyinSearchResolver
+        raw = DouyinSearchResolver.search(keyword)
+        DouyinSearchResolver.cleanup()
+    except Exception as e:
+        log("search resolver unavailable: " + type(e).__name__ + ": " + str(e)[:100])
+        return []
+    ids = [x for x in str(raw or "").split(",") if x.strip().isdigit()]
+    log("search candidates: " + str(ids[:limit]))
+    return ids[:limit]
 
-    含链接→直接返回；纯口令→调 Kotlin DouyinSearchResolver 搜索（结果记忆化，
-    analyze 与 download 两次调用不会各搜一遍）。失败返回空串。
+
+def resolve_input(text):
+    """口令/文本 → 抖音 canonical URL（优先短链；纯口令取搜索候选第一个）。
+
+    候选列表按原文记忆化，analyze/download 多次调用不会重复搜索。
     """
     t = (text or "").strip()
     u = extract_url(t)
@@ -82,23 +98,39 @@ def resolve_input(text):
     if t in _HANDLE_CACHE:
         return _HANDLE_CACHE[t]
     kw = keyword_from_handle(t)
-    if not kw:
-        return ""
+    ids = search_ids(kw) if kw else []
     url = ""
-    try:
-        from com.min0777.universaldownloader import DouyinSearchResolver
-        aid = DouyinSearchResolver.search(kw)
-        DouyinSearchResolver.cleanup()
-        if aid:
-            url = "https://www.iesdouyin.com/share/note/" + str(aid) + "/"
-            log("handle -> aweme_id " + str(aid) + " (kw=" + kw[:24] + ")")
-        else:
-            log("handle search empty (not logged in / captcha / no match)")
-    except Exception as e:
-        log("search resolver unavailable: " + type(e).__name__ + ": " + str(e)[:100])
-    if url:
+    if ids:
+        url = "https://www.iesdouyin.com/share/note/" + str(ids[0]) + "/"
         _HANDLE_CACHE[t] = url
+    else:
+        log("handle search empty (not logged in / captcha / no match)")
     return url
+
+
+def candidate_ids(text):
+    """口令文本 → 候选 aweme_id 列表（记忆化，供 probe 逐条比对标题）"""
+    t = (text or "").strip()
+    if t in _IDS_CACHE:
+        return _IDS_CACHE[t]
+    kw = keyword_from_handle(t)
+    ids = search_ids(kw) if kw else []
+    _IDS_CACHE[t] = ids
+    return ids
+
+
+def _overlap(a, b):
+    """粗略相似度：a 的二字组命中 b 的比例（0~1）"""
+    a = re.sub(r"\s+", "", a or "")
+    b = re.sub(r"\s+", "", b or "")
+    if len(a) < 2 or not b:
+        return 0.0
+    grams = [a[i:i + 2] for i in range(len(a) - 1)]
+    if not grams:
+        return 0.0
+    hit = sum(1 for g in grams if g in b)
+    return hit / float(len(grams))
+
 
 
 
@@ -198,13 +230,9 @@ def _extract_id(page_url):
     return m.group(1) if m else None
 
 
-def probe(url, timeout=12):
-    """探测作品形态 → {'vid','title','kind':'note'|'video','images':[...]} / None"""
+def _probe_direct(url, timeout=12):
+    """按 URL 直接探测作品形态（短链先 302 展开；不走口令解析）"""
     import requests
-    url = resolve_input(url)
-    if not url:
-        log("probe: cannot resolve input (handle search failed)")
-        return None
     page_url = shortlink_resolve(url)
     vid = _extract_id(page_url)
     if not vid:
@@ -426,3 +454,46 @@ def download_note(url, dl_dir, progress_callback=None, cookie=""):
         "platform": "douyin",
         "note": "抖音图文 " + str(total_n) + " 图 / 实况 " + str(live_n) + " 条（动图已合成 Motion Photo）",
     }
+
+
+def probe(url, timeout=12):
+    """口令/URL → 作品信息 dict（kind/title/images/vid）。
+
+    - 含链接：直接按 URL 探测；
+    - 纯口令：WebView 搜索拿候选 aweme_id 列表，逐条探测并按文案相似度取最优
+      （搜索结果首页常混广告/带货直播，不能盲取第一条）。
+    """
+    text = (url or "").strip()
+    if not text:
+        return None
+    u = extract_url(text)
+    if u:
+        return _probe_direct(u, timeout)
+    if not looks_like_douyin_handle(text):
+        log("probe: unsupported input")
+        return None
+    kw = keyword_from_handle(text)
+    ids = candidate_ids(text)
+    if not ids:
+        log("probe: no candidates (search empty)")
+        return None
+    best = None
+    best_score = -1.0
+    for aid in ids[:5]:
+        info = _probe_direct("https://www.iesdouyin.com/share/note/" + str(aid) + "/", timeout)
+        if not info:
+            continue
+        score = _overlap(kw, info.get("title") or "")
+        log("cand " + str(aid) + " score=" + str(round(score, 2)) + " title=" + (info.get("title") or "")[:18])
+        if score > best_score:
+            best, best_score = info, score
+        if score >= 0.6:
+            break
+    if best is None:
+        return None
+    if best_score < 0.15:
+        log("probe: best score too low " + str(round(best_score, 2)))
+        return None
+    log("probe: picked " + str(best.get("vid")) + " score=" + str(round(best_score, 2)))
+    return best
+

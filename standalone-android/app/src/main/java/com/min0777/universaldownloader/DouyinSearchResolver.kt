@@ -141,9 +141,8 @@ object DouyinSearchResolver {
             wv.evaluateJavascript(PROBE_JS) { res ->
                 if (!done.get() && !res.isNullOrBlank() && res.length > 3) {
                     // evaluateJavascript 回传的是 JSON 字符串字面量，反转义后取首个匹配
-                    val text = res.replace("\\n", "\n").replace("\\\"", "\"")
-                    AWEME_IN_TEXT.find(text)?.let { hit(it.groupValues[1]) }
-                        ?: AWEME_IN_QUERY.find(text)?.let { hit(it.groupValues[1]) }
+                    val ids = res.trim().trim('"')
+                    if (ids.any { it.isDigit() }) hit(ids)
                 }
             }
         } catch (t: Throwable) {
@@ -178,10 +177,12 @@ object DouyinSearchResolver {
         "return t+' | '+b;}catch(e){return ''}})()"
 
     /** 搜索结果里作品链接的 href 列表（换行分隔，保持体积小） */
-    private val PROBE_JS = "(function(){try{var out=[];var as=document.querySelectorAll('a[href]');" +
-        "for(var i=0;i<as.length&&i<400;i++){var u=as[i].href||'';" +
-        "if(u.indexOf('/video/')>0||u.indexOf('/note/')>0||u.indexOf('/slides/')>0)" +
-        "out.push(u);}return out.slice(0,20).join('\\n');}catch(e){return ''}})()"
+    private val PROBE_JS = "(function(){try{var h=document.documentElement.innerHTML||'';" +
+        "var re=new RegExp('(video|note|slides)/([0-9]{15,25})','g');" +
+        "var out=[],m;while((m=re.exec(h))!==null){if(out.indexOf(m[2])<0)out.push(m[2]);if(out.length>=8)break;}" +
+        "if(out.length===0){var re2=new RegExp('aweme_id[^0-9]{1,12}([0-9]{15,25})','g');" +
+        "while((m=re2.exec(h))!==null){if(out.indexOf(m[1])<0)out.push(m[1]);if(out.length>=8)break;}}" +
+        "return out.join(',');}catch(e){return ''}})()"
 
     @JvmStatic
     fun cleanup() {
