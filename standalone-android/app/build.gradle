@@ -15,6 +15,20 @@ if (!_buildPython) {
     _buildPython = _pyCands.find { new File(it).exists() } ?: "python3"
 }
 
+// ── 签名配置（密钥与口令绝不入库）──────────────────────────────────────────
+// 读取顺序：环境变量 > signing/keystore.properties（已 gitignore）> 默认值。
+// keystore 不存在时自动回退 debug 签名，clone 后可直接 assembleDebug。
+def _ksProps = new Properties()
+def _ksPropsFile = rootProject.file('../signing/keystore.properties')
+if (_ksPropsFile.exists()) {
+    _ksPropsFile.withInputStream { _ksProps.load(it) }
+}
+def _env = { String key, String fallback ->
+    System.getenv(key) ?: _ksProps.getProperty(key, fallback)
+}
+def _ksFile = rootProject.file(_env('UD_KEYSTORE', '../signing/app_sign.jks'))
+def _hasSigning = _ksFile.exists()
+
 android {
     namespace 'com.min0777.universaldownloader'
     compileSdk 34
@@ -80,22 +94,25 @@ android {
     }
 
     signingConfigs {
-        appSign {
-            storeFile rootProject.file('../signing/app_sign.jks')
-            storePassword 'REDACTED'
-            keyAlias 'universaldownloader'
-            keyPassword 'REDACTED'
+        // 密钥库与口令绝不入库：优先环境变量，其次 signing/keystore.properties（已 gitignore）
+        if (_hasSigning) {
+            appSign {
+                storeFile _ksFile
+                storePassword _env('UD_STORE_PASSWORD', '')
+                keyAlias _env('UD_KEY_ALIAS', 'universaldownloader')
+                keyPassword _env('UD_KEY_PASSWORD', '')
+            }
         }
     }
 
     buildTypes {
         debug {
             minifyEnabled false
-            signingConfig signingConfigs.appSign
+            if (_hasSigning) signingConfig signingConfigs.appSign
         }
         release {
             minifyEnabled false
-            signingConfig signingConfigs.appSign
+            if (_hasSigning) signingConfig signingConfigs.appSign
         }
     }
 

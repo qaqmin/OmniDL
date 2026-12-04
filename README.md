@@ -1,18 +1,33 @@
 # <p align="center">全能下载器 · OmniDL</p>
 <p align="center"><strong>泛在媒体获取引擎 | 粘贴任意链接 · 自动识别 · 1000+ 站点图片/视频下载 | Android 本地运行 · 纯离线 · 零服务器 | Kotlin · Python · yt-dlp</strong></p>
 <p align="center">
-    <a href="https://github.com/min09577/universal-downloader/releases/latest">
-        <img alt="Latest Release" src="https://img.shields.io/github/v/release/min09577/universal-downloader?style=flat&color=blue">
+    <a href="https://github.com/min09577/OmniDL/releases/latest">
+        <img alt="Latest Release" src="https://img.shields.io/github/v/release/min09577/OmniDL?style=flat&color=blue">
     </a>
-    <a href="https://github.com/min09577/universal-downloader/actions/workflows/build-apk.yml">
-        <img alt="Build Status" src="https://github.com/min09577/universal-downloader/actions/workflows/build-apk.yml/badge.svg?branch=main">
-    </a>
-    <a href="https://github.com/min09577/universal-downloader/blob/main/LICENSE">
+    <a href="https://github.com/min09577/OmniDL/blob/main/LICENSE">
         <img alt="License" src="https://img.shields.io/badge/License-AGPL%203.0-green.svg">
     </a>
     <img alt="API" src="https://img.shields.io/badge/API-26%2B-brightgreen">
     <img alt="yt-dlp" src="https://img.shields.io/badge/yt--dlp-1000%2B%20sites-orange">
 </p>
+
+## 🌐 姊妹项目 · 贴吧 Lite TiebaLite
+
+> **刷贴吧时想保存视频和图？**
+>
+> 同一位维护者打造的 **[贴吧 Lite](https://github.com/min09577/TiebaLite)** ——
+> 第三方百度贴吧 Android 客户端：全量一键签到覆盖 3000+ 吧、草稿回溯、通知直达原帖，
+> Android 5.0 → 16 全世代兼容，Compose · Kotlin · 无广告。
+>
+> - 📝 **全量一键签到**：智能分页拉取全部关注贴吧，单次覆盖 3000+ 吧
+> - 🎬 **视频播放畅通**：贴吧视频 http→https 自动升级 + bdstatic 白名单
+> - 🔍 **智能检查更新**：内置 GitHub Release 探测，直链下载 release APK
+> - 🚫 **零广告**：无横幅、无推广、无信息流广告
+>
+> 同样的无广告、同样的用心维护——**[→ 前往贴吧 Lite 仓库](https://github.com/min09577/TiebaLite)**
+
+---
+
 
 > ### 👤 维护者近况 / Maintainer's Corner
 > 当你发现本仓库没有更新版本或修复 Bug 时，维护者大概率正在 **旅行、跑外卖、打游戏、写小说**，
@@ -65,7 +80,7 @@
 | 🔍 **Diagnostic Logger** | 内置运行时日志面板，一键复制排障 |
 | 🧪 **PC 测试台** | `tests/xhs_harness.py` 秒级回归真实管线，改码不必重装 APK |
 | 🚫 **零广告** | 无横幅、无推广、无追踪，纯粹下载体验 |
-| 📦 **一键安装** | [Release 页面](https://github.com/min09577/universal-downloader/releases/latest) 直接下载 APK |
+| 📦 **一键安装** | [Release 页面](https://github.com/min09577/OmniDL/releases/latest) 直接下载 APK |
 
 ---
 
@@ -73,9 +88,23 @@
 
 全能下载器（OmniDL）是一个**纯本地**的全网媒体下载 Android 客户端：Kotlin UI + Chaquopy 内嵌 Python 运行时，在设备上直接运行 yt-dlp 与自研解析管线，覆盖 1000+ 站点的视频/图片下载。不经过任何服务器，无账号体系，无埋点。
 
-当前版本已实现：**B站 4K 下载**（限免视频完整 4K / 大会员全站 4K）、**B站视频有声**（FFmpegKit 端内无损拼装）、**小红书 2026 管线**（图文/视频双管线全面适配）、实时进度、系统相册直达——完整能力矩阵见下方特性表与[版本迭代记录](#-版本迭代记录--version-history)。
+当前版本已实现：**B站 4K 下载**（限免视频完整 4K / 大会员全站 4K）、**B站视频有声**（FFmpegKit 端内无损拼装）、**小红书 2026 管线**（图文/视频双管线全面适配）、**抖音图文 / slides 全量**、**微信图文 + 视频号**、**微博 / 贴吧整贴**、实时进度、系统相册直达——完整能力矩阵见下方特性表与[版本迭代记录](#-版本迭代记录--version-history)。
 
 > **⚠️ 声明：** 本软件及源码仅供学习交流使用，严禁用于商业用途。与各平台官方无关，请尊重内容创作者权益。
+
+## 🆕 ai.1.0.43 — 抖音图文 / 轮播全量下载
+
+> ### 📸 一条口令，整帖图文全收
+> 抖音 note 与 slides（图文/轮播）作品一次取全，全程无水印原图——
+> 实测单帖 36 图 4.5MB 全量落盘，一张不漏。
+>
+> ### 🔗 短链落点，精确判形态
+> 分享文案里的 `v.douyin.com` 短链先探落点：落到 note/slides 直接走图文管线，
+> 落到 video 走视频管线——不再撞 yt-dlp 的 Unsupported URL。
+>
+> ### 🎯 纯口令也不猜
+> 只有极速版口令、没有短链时，弹候选列表（图文 N 张 / 作者 / 标题）供点选，
+> 按 `aweme_id` 精确下载，不靠相似度蒙。
 
 ## 🆕 ai.1.0.21 — B站 4K 下载
 
@@ -190,8 +219,8 @@
 🐛 发现 Bug？💡 有好想法？欢迎通过 GitHub Issues 提交：
 
 <p align="center">
-    <a href="https://github.com/min09577/universal-downloader/issues">
-        <img alt="GitHub Issues" src="https://img.shields.io/github/issues/min09577/universal-downloader?style=flat&color=red&label=%F0%9F%90%9B%20Bug%20%2F%20Feature">
+    <a href="https://github.com/min09577/OmniDL/issues">
+        <img alt="GitHub Issues" src="https://img.shields.io/github/issues/min09577/OmniDL?style=flat&color=red&label=%F0%9F%90%9B%20Bug%20%2F%20Feature">
     </a>
 </p>
 
@@ -245,7 +274,28 @@
 | **ai.1.0.21** | 🎬 **B站 4K 引擎** — 全新 B站专用高画质管线：登录态自动请求 4K 源（`qn=120` + `fourk`），严格校验服务端实际下发流（`id==120` 逐条筛验），**4K 限免视频完整 4K 直下**（真机实测：349.6MB · 3840×2160 · 12.6Mbps · 完整时长含 AAC 音轨）；未获 4K 自动降级 yt-dlp 管线取账号内顶格画质，**所见即所得，永不虚标**；附带 `[bili4k]` 全链路可观测、流下载退避重试、产物模板匹配检测；gRPC 高画质桥接层架构预留 |
 | — | 📌 画质与账号权限的完整对照见上方 [B站画质下载说明](#-b站画质下载说明--bilibili-quality-guide) |
 
-[⬇️ 最新 Release](https://github.com/min09577/universal-downloader/releases/latest) — **APK 下载点这里 / Download APK here**
+**第五阶段 · 多站点纵深与全平台覆盖（2026-09-05 ~ 10-27）**
+
+| 版本 | 亮点 |
+|---|---|
+| ai.1.0.22 | 🐍 **Python 3.12 运行时** — Chaquopy 升级 + yt-dlp 2026.8.19 基线 |
+| ai.1.0.23 | 🍉 **西瓜视频专管线** — YouTube 修复 + 通用双流引擎 |
+| ai.1.0.24 | 📸 **抖音 WebView 专管线** — 识别门禁放行，风控环境稳定出片 |
+| ai.1.0.25~1.0.27 | 📕 **小红书视频识别修复** — 路由修正 + 双后缀修复 + 登录重构 |
+| ai.1.0.28~1.0.29 | 🔗 **抖音短链落点直提** — 平台误判修正，video_id 绕开 WebView 风控 |
+| ai.1.0.30~1.0.31 | 🎬 **91porna 专管线** — 双层 packer + AES-128 HLS |
+| ai.1.0.32 | 🎥 **missav 专管线** — surrit HLS + TS→MP4 自动封装（935 段 3.0GB 实测） |
+| ai.1.0.33 | ⚡ **avbebe 快速放行** — archives 形态直通，1080p 全链路验收 |
+| ai.1.0.34 | 🐦 **TikTok 下载** |
+| ai.1.0.35 | 𝕏 **X (Twitter) 下载** |
+| ai.1.0.36 | 💬 **微信图文 + 实况下载** |
+| ai.1.0.37 | 📺 **视频号专管线** — 元宝 cookie 两跳代理解析，h264 直链直下 |
+| ai.1.0.38 | ▶️ **YouTube 专属管线** — 最高码率 h264+m4a、Range 断点续传、HLS 分片续传 |
+| ai.1.0.40~1.0.41 | 🧵 **微博 / 贴吧平台接入** — 整贴楼层/楼中楼/图片/视频批量 |
+| ai.1.0.42 | 🧪 **抖音图文特性表 + PC 测试台** |
+| **ai.1.0.43** | 📸 **抖音图文 / slides 全量** — 36 图单帖 4.5MB 全量落盘、短链落点判形态、纯口令候选点选 |
+
+[⬇️ 最新 Release](https://github.com/min09577/OmniDL/releases/latest) — **APK 下载点这里 / Download APK here**
 
 ---
 
@@ -255,7 +305,7 @@
 
 - **JDK 17+**
 - **Android SDK** with **compileSdk 34**
-- **Python 3.8+**（Chaquopy 构建期需要，`PYTHON_PATH` 环境变量指向其可执行文件）
+- **Python 3.12**（Chaquopy 构建期需要，`PYTHON_PATH` 环境变量指向其可执行文件）
 - Android Studio (推荐 / Recommended)
 
 ### 构建命令 / Build Commands
@@ -263,13 +313,26 @@
 ```bash
 cd standalone-android
 echo "sdk.dir=$ANDROID_HOME" > local.properties
-export PYTHON_PATH=$(which python3)   # Windows: set PYTHON_PATH=path\to\python.exe
+export PYTHON_PATH=$(which python3.12)   # Windows: set PYTHON_PATH=C:\path\to\python.exe
 ./gradlew assembleDebug
 ```
 
 构建产物位于 `standalone-android/app/build/outputs/apk/` 目录。
 
-> 💡 推送至 `main` 分支会自动触发 GitHub Actions 构建，并在 Release 页发布 APK。
+### 签名配置 / Signing
+
+本仓库**不包含任何签名密钥与口令**（`*.jks` / `keystore.properties` 均已 gitignore）。使用自有 keystore 构建：
+
+1. 将 keystore 放到 `signing/app_sign.jks`
+2. 创建 `signing/keystore.properties`：
+
+```properties
+UD_STORE_PASSWORD=***
+UD_KEY_ALIAS=universaldownloader
+UD_KEY_PASSWORD=***
+```
+
+也可用同名环境变量注入（`UD_KEYSTORE` 可指定 keystore 路径）。未配置签名时自动回退 debug 签名，`assembleDebug` 可直接出包。
 
 ---
 
