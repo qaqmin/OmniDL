@@ -1,10 +1,10 @@
 # <p align="center">全能下载器 · OmniDL</p>
 <p align="center"><strong>泛在媒体获取引擎 | 粘贴任意链接 · 自动识别 · 1000+ 站点图片/视频下载 | Android 本地运行 · 纯离线 · 零服务器 | Kotlin · Python · yt-dlp</strong></p>
 <p align="center">
-    <a href="https://github.com/min09577/OmniDL/releases/latest">
-        <img alt="Latest Release" src="https://img.shields.io/github/v/release/min09577/OmniDL?style=flat&color=blue">
+    <a href="https://github.com/qaqmin/OmniDL/releases/latest">
+        <img alt="Latest Release" src="https://img.shields.io/github/v/release/qaqmin/OmniDL?style=flat&color=blue">
     </a>
-    <a href="https://github.com/min09577/OmniDL/blob/main/LICENSE">
+    <a href="https://github.com/qaqmin/OmniDL/blob/main/LICENSE">
         <img alt="License" src="https://img.shields.io/badge/License-AGPL%203.0-green.svg">
     </a>
     <img alt="API" src="https://img.shields.io/badge/API-26%2B-brightgreen">
@@ -15,7 +15,7 @@
 
 > **刷贴吧时想保存视频和图？**
 >
-> 同一位维护者打造的 **[贴吧 Lite](https://github.com/min09577/TiebaLite)** ——
+> 同一位维护者打造的 **[贴吧 Lite](https://github.com/qaqmin/TiebaLite)** ——
 > 第三方百度贴吧 Android 客户端：全量一键签到覆盖 3000+ 吧、草稿回溯、通知直达原帖，
 > Android 5.0 → 16 全世代兼容，Compose · Kotlin · 无广告。
 >
@@ -24,7 +24,7 @@
 > - 🔍 **智能检查更新**：内置 GitHub Release 探测，直链下载 release APK
 > - 🚫 **零广告**：无横幅、无推广、无信息流广告
 >
-> 同样的无广告、同样的用心维护——**[→ 前往贴吧 Lite 仓库](https://github.com/min09577/TiebaLite)**
+> 同样的无广告、同样的用心维护——**[→ 前往贴吧 Lite 仓库](https://github.com/qaqmin/TiebaLite)**
 
 ---
 
@@ -80,7 +80,7 @@
 | 🔍 **Diagnostic Logger** | 内置运行时日志面板，一键复制排障 |
 | 🧪 **PC 测试台** | `tests/xhs_harness.py` 秒级回归真实管线，改码不必重装 APK |
 | 🚫 **零广告** | 无横幅、无推广、无追踪，纯粹下载体验 |
-| 📦 **一键安装** | [Release 页面](https://github.com/min09577/OmniDL/releases/latest) 直接下载 APK |
+| 📦 **一键安装** | [Release 页面](https://github.com/qaqmin/OmniDL/releases/latest) 直接下载 APK |
 
 ---
 
@@ -219,8 +219,8 @@
 🐛 发现 Bug？💡 有好想法？欢迎通过 GitHub Issues 提交：
 
 <p align="center">
-    <a href="https://github.com/min09577/OmniDL/issues">
-        <img alt="GitHub Issues" src="https://img.shields.io/github/issues/min09577/OmniDL?style=flat&color=red&label=%F0%9F%90%9B%20Bug%20%2F%20Feature">
+    <a href="https://github.com/qaqmin/OmniDL/issues">
+        <img alt="GitHub Issues" src="https://img.shields.io/github/issues/qaqmin/OmniDL?style=flat&color=red&label=%F0%9F%90%9B%20Bug%20%2F%20Feature">
     </a>
 </p>
 
@@ -295,7 +295,7 @@
 | ai.1.0.42 | 🧪 **抖音图文特性表 + PC 测试台** |
 | **ai.1.0.43** | 📸 **抖音图文 / slides 全量** — 36 图单帖 4.5MB 全量落盘、短链落点判形态、纯口令候选点选 |
 
-[⬇️ 最新 Release](https://github.com/min09577/OmniDL/releases/latest) — **APK 下载点这里 / Download APK here**
+[⬇️ 最新 Release](https://github.com/qaqmin/OmniDL/releases/latest) — **APK 下载点这里 / Download APK here**
 
 ---
 
@@ -385,5 +385,5 @@ UD_KEY_PASSWORD=***
 ---
 
 <p align="center">
-    <sub>Original Author & Maintainer: <a href="https://github.com/min09577">min09577</a> | License: AGPL v3.0</sub>
+    <sub>Original Author & Maintainer: <a href="https://github.com/qaqmin">qaqmin</a> | License: AGPL v3.0</sub>
 </p>
