@@ -142,7 +142,7 @@ object AboutBox {
 
     private const val TAG = "OmniDL-Update"
 
-    /** Semantic comparison: ai.1.0.5 vs ai.1.0.4 -> true. Parses the first 3-part numeric version. */
+    /** Semantic comparison: v2.0.1 vs 2.0.0 -> true. Parses the first 3-part numeric version. */
     fun isNewer(remote: String, local: String): Boolean {
         fun nums(s: String): List<Int> =
             Regex("(\\d+)\\.(\\d+)\\.(\\d+)").find(s)?.destructured?.let { (a, b, c) -> listOf(a.toInt(), b.toInt(), c.toInt()) } ?: listOf(0, 0, 0)

@@ -19,9 +19,11 @@ class AboutBoxTest {
 
     @Test
     fun testSemanticVersionComparison() {
-        assertTrue(AboutBox.isNewer("ai.1.0.47", "ai.1.0.46"))
-        assertTrue(AboutBox.isNewer("v1.1.0", "ai.1.0.47"))
-        assertFalse(AboutBox.isNewer("ai.1.0.47", "ai.1.0.47"))
-        assertFalse(AboutBox.isNewer("ai.1.0.45", "ai.1.0.46"))
+        assertTrue(AboutBox.isNewer("v2.0.0", "1.0.48"))
+        assertTrue(AboutBox.isNewer("v2.0.0", "ai.1.0.48"))
+        assertTrue(AboutBox.isNewer("v2.0.1", "2.0.0"))
+        assertTrue(AboutBox.isNewer("v2.1.0", "2.0.9"))
+        assertFalse(AboutBox.isNewer("v2.0.0", "2.0.0"))
+        assertFalse(AboutBox.isNewer("v1.0.48", "2.0.0"))
     }
 }
