@@ -590,7 +590,7 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this@MainActivity, "Error: ${e.message}", Toast.LENGTH_LONG).show()
             } finally {
                 isDownloading = false
-                val next = downloadQueue.removeFirstOrNull()
+                val next = if (downloadQueue.isEmpty()) null else downloadQueue.removeFirst()
                 updateQueueBadge()
                 if (next != null) {
                     addLog("Starting next queued task: ${next.url}")
