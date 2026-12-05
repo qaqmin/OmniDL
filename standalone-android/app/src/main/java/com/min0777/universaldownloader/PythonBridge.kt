@@ -94,7 +94,7 @@ object PythonBridge {
      * 1800s 硬顶 + 120s 无进度看门狗：yt-dlp 卡死/网络黑洞 120s 即中止并恢复
      * 入口，合法长下载（HLS 分段推进中）不被误杀）。
      */
-    fun downloadVideo(url: String, onProgress: ((Int, String) -> Unit)? = null): JSONObject {
+    fun downloadVideo(url: String, audioOnly: Boolean = false, onProgress: ((Int, String) -> Unit)? = null): JSONObject {
         init(MyApp.instance)
         val module = getModule()
         // 心跳：进度回调线程每次触发即刷新 runWatchdog 内的 lastBeat（判定「仍在推进」）；
@@ -119,9 +119,9 @@ object PythonBridge {
             heartbeatRef.set(onHeartbeat)  // 进度回调经此刷新 lastBeat
             onHeartbeat()
             val res = if (cbObj != null) {
-                module.callAttr("download_video", url, com.chaquo.python.PyObject.fromJava(cbObj))
+                module.callAttr("download_video", url, com.chaquo.python.PyObject.fromJava(cbObj), audioOnly)
             } else {
-                module.callAttr("download_video", url, null)
+                module.callAttr("download_video", url, null, audioOnly)
             }
             onHeartbeat()
             res.toString()

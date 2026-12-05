@@ -26,4 +26,6 @@
     <string name="about_author_label">作者 / Author</string>
     <string name="notif_channel_name">后台下载</string>
     <string name="notif_downloading">正在下载媒体…</string>
+    <string name="opt_audio_only">仅下载音频 (M4A)</string>
+    <string name="queue_status">排队中: %1$d</string>
 </resources>

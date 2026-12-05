@@ -45,6 +45,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var adapter: DownloadAdapter
     private val historyItems = mutableListOf<HistoryItem>()
     private var isDownloading = false
+    private data class QueuedDownload(val url: String, val audioOnly: Boolean)
+    private val downloadQueue = ArrayDeque<QueuedDownload>()
     private var isAnalyzing = false  // P3: analyzeUrl 去重（连点不把 N 个任务串进单线程池各 25s）
     private val logLines = mutableListOf<String>()
     private var lastFilePath: String? = null
@@ -257,10 +259,7 @@ class MainActivity : AppCompatActivity() {
     private fun analyzeUrl(url: String) {
         // P3: isDownloading 拦截时给用户可见反馈（此前静默 return 连 Toast 都没有）；
         // isAnalyzing 去重——连点不把 N 个任务串进单线程池各 25s
-        if (isDownloading) {
-            Toast.makeText(this, "Download in progress, please wait before detecting", Toast.LENGTH_SHORT).show()
-            return
-        }
+
         if (isAnalyzing) {
             Toast.makeText(this, "Analyzing, please wait", Toast.LENGTH_SHORT).show()
             return
@@ -380,7 +379,6 @@ class MainActivity : AppCompatActivity() {
         binding.progressBar.visibility = View.VISIBLE
         binding.layoutProgress.visibility = View.VISIBLE
         binding.tvProgress.text = "Resolving share-text candidates..."
-        binding.btnDownload.isEnabled = false
         addLog("---")
         addLog("Douyin share text: searching candidates (~20s)...")
         lifecycleScope.launch {
@@ -423,9 +421,23 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun startDownload(url: String) {
+    private fun updateQueueBadge() {
+        val n = downloadQueue.size
+        if (n > 0) {
+            binding.tvQueueStatus.text = getString(R.string.queue_status, n)
+            binding.tvQueueStatus.visibility = View.VISIBLE
+        } else {
+            binding.tvQueueStatus.visibility = View.GONE
+        }
+    }
+
+    private fun startDownload(url: String, audioOnlyOverride: Boolean? = null) {
+        val audioOnly = audioOnlyOverride ?: binding.cbAudioOnly.isChecked
         if (isDownloading) {
-            Toast.makeText(this, "Download in progress, please wait", Toast.LENGTH_SHORT).show()
+            downloadQueue.addLast(QueuedDownload(url, audioOnly))
+            updateQueueBadge()
+            addLog("Queued (#${downloadQueue.size}): $url" + if (audioOnly) " [Audio Only]" else "")
+            Toast.makeText(this, "Added to queue (#${downloadQueue.size})", Toast.LENGTH_SHORT).show()
             return
         }
         // 抖音极速版纯文本口令（无链接/无 ID）：口令只能靠搜索近似定位，
@@ -451,8 +463,7 @@ class MainActivity : AppCompatActivity() {
                 addLog("Download type: is_image=${detect.optBoolean("is_image")}")
 
                 val result = withContext(Dispatchers.IO) {
-                    if (detect.optBoolean("is_image", false))
-                        // P2-1: 每张图回调刷新进度 UI（"saved <文件名>" 显示已落盘文件，不重复前缀）
+                    if (!audioOnly && detect.optBoolean("is_image", false))
                         PythonBridge.downloadImage(url) { pct, speed ->
                             runOnUiThread {
                                 binding.tvProgress.text = if (speed.startsWith("saved ")) speed.removePrefix("saved ").let { "Saved: $it" } else "$pct%"
@@ -460,7 +471,7 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                     else
-                        PythonBridge.downloadVideo(url) { pct, speed ->
+                        PythonBridge.downloadVideo(url, audioOnly = audioOnly) { pct, speed ->
                             runOnUiThread {
                                 binding.progressBar.progress = pct
                                 binding.tvProgress.text = "$pct%"
@@ -578,10 +589,19 @@ class MainActivity : AppCompatActivity() {
                 addLog("✗ Download error: ${e.message}")
                 Toast.makeText(this@MainActivity, "Error: ${e.message}", Toast.LENGTH_LONG).show()
             } finally {
-                DownloadService.stop(this@MainActivity)
                 isDownloading = false
-                binding.btnDownload.isEnabled = true
-                binding.btnDownload.text = "Download"
+                val next = downloadQueue.removeFirstOrNull()
+                updateQueueBadge()
+                if (next != null) {
+                    addLog("Starting next queued task: ${next.url}")
+                    startDownload(next.url, audioOnlyOverride = next.audioOnly)
+                } else {
+                    DownloadService.stop(this@MainActivity)
+                    binding.btnDownload.isEnabled = true
+                    if (lastFilePath.isNullOrEmpty()) {
+                        binding.btnDownload.text = getString(R.string.btn_download)
+                    }
+                }
             }
         }
     }

@@ -76,4 +76,5 @@
 | Version | Highlights |
 |---|---|
 | ai.1.0.44 | 🌍 **English Localization & 4-Language Docs** — English UI & docs, `EN / 简体中文 / 日本語 / 한국어` READMEs, `qaqmin` provenance (`BuildConfig`, Manifest, AES-CTR `SignatureMark`, `AboutBox`), dedicated `omnidl_qaqmin` release signing key, emulator-only proxy gate, `allowBackup="false"`, 0 Kotlin warnings, GitHub Actions CI |
-| **ai.1.0.45** | 🚀 **Foreground Download Service, Native i18n & Slim ABI Splits** — Added `DownloadService` foreground notification progress (prevents background kills), native Android `values/` + `values-zh/` auto-switching i18n, Gradle ABI split APKs (`arm64-v8a` slim APK + `universal` APK), restored full Version History & `CHANGELOG.md` |
+| ai.1.0.45 | 🚀 **Foreground Download Service, Native i18n & Slim ABI Splits** — Added `DownloadService` foreground notification progress (prevents background kills), native Android `values/` + `values-zh/` auto-switching i18n, Gradle ABI split APKs (`arm64-v8a` slim APK + `universal` APK), restored full Version History & `CHANGELOG.md` |
+| **ai.1.0.46** | 🎵 **Download Queue, Audio-Only Mode & Modular Core** — Added FIFO multi-task download queue (keep detecting & queueing links while downloading), one-tap **Audio Only (M4A)** toggle, and modular `omnidl/` Python package (`provenance.py`, `audio.py`) |

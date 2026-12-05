@@ -26,4 +26,6 @@
     <string name="about_author_label">Author</string>
     <string name="notif_channel_name">Downloads</string>
     <string name="notif_downloading">Downloading media…</string>
+    <string name="opt_audio_only">Audio Only (M4A)</string>
+    <string name="queue_status">Queue: %1$d</string>
 </resources>

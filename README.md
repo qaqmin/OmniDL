@@ -66,7 +66,7 @@
 
 **OmniDL** (`https://github.com/qaqmin/OmniDL`) is a **100% local** Android media downloader built with Kotlin + Chaquopy (embedded Python 3.12) + `yt-dlp` + FFmpegKit. Every link is parsed, downloaded, and muxed directly on your device without passing through any third-party server.
 
-## 🆕 Latest Release — `ai.1.0.45`
+## 🆕 Latest Release — `ai.1.0.46`
 
 - **English Localization & 4-Language Docs**: Full English UI, logs, and build docs; 4-language README suite (`EN / 简体中文 / 日本語 / 한국어`).
 - **Authorship & Update Channel**: Updated in-app About dialog, update checker, and embedded provenance to `qaqmin` (`https://github.com/qaqmin/OmniDL`).
@@ -155,7 +155,8 @@
 | Version | Highlights |
 |---|---|
 | ai.1.0.44 | 🌍 **English Localization & 4-Language Docs** — English UI & docs, `EN / 简体中文 / 日本語 / 한국어` READMEs, `qaqmin` provenance (`BuildConfig`, Manifest, AES-CTR `SignatureMark`, `AboutBox`), dedicated `omnidl_qaqmin` release signing key, emulator-only proxy gate, `allowBackup="false"`, 0 Kotlin warnings, GitHub Actions CI |
-| **ai.1.0.45** | 🚀 **Foreground Download Service, Native i18n & Slim ABI Splits** — Added `DownloadService` foreground notification progress (prevents background kills), native Android `values/` + `values-zh/` auto-switching i18n, Gradle ABI split APKs (`arm64-v8a` slim APK + `universal` APK), restored full Version History & `CHANGELOG.md` |
+| ai.1.0.45 | 🚀 **Foreground Download Service, Native i18n & Slim ABI Splits** — Added `DownloadService` foreground notification progress (prevents background kills), native Android `values/` + `values-zh/` auto-switching i18n, Gradle ABI split APKs (`arm64-v8a` slim APK + `universal` APK), restored full Version History & `CHANGELOG.md` |
+| **ai.1.0.46** | 🎵 **Download Queue, Audio-Only Mode & Modular Core** — Added FIFO multi-task download queue (keep detecting & queueing links while downloading), one-tap **Audio Only (M4A)** toggle, and modular `omnidl/` Python package (`provenance.py`, `audio.py`) |
 
 ---
 

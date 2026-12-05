@@ -4862,7 +4862,23 @@ def _two_pass_streams(url, dl_dir, v_format, a_format, base_opts, progress_callb
     })
 
 
-def download_video(url, progress_callback=None):
+def download_video(url, progress_callback=None, audio_only=False):
+    if audio_only:
+        url_norm = normalize_url(_dy_pre(url))
+        dom = _get_domain(url_norm)
+        ck = ""
+        if "bilibili.com" in dom or "b23.tv" in dom:
+            ck = _get_cookies("bilibili.com") or ""
+        elif "youtube.com" in dom or "youtu.be" in dom:
+            ck = _get_cookies("youtube.com") or ""
+        from omnidl.audio import download_audio_only
+        return download_audio_only(
+            url_norm,
+            get_download_dir(),
+            _ytdlp_base_opts(),
+            progress_hook=_make_progress_hook(progress_callback) if progress_callback else None,
+            cookie_header=ck or None,
+        )
     # 抖音图文作品（落点 note/slides）：视频管线拿不到 play_addr，yt-dlp 也报
     # Unsupported URL，探到图文就整单转交图文管线（前端误判 is_image=False 时自愈）。
     try:
