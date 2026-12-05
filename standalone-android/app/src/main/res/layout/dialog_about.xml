@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- OmniDL - Copyright (C) 2026 qaqmin <https://github.com/qaqmin/OmniDL> -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
@@ -10,7 +11,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:gravity="center"
-        android:text="全能下载器 · OmniDL"
+        android:text="OmniDL"
         android:textColor="#4F6EF7"
         android:textSize="20sp"
         android:textStyle="bold" />
@@ -20,7 +21,7 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="6dp"
         android:gravity="center"
-        android:text="粘贴任意链接 · 1000+ 站点 · 纯本地下载"
+        android:text="Paste any link · 1000+ sites · 100% local downloads"
         android:textColor="#8A93B2"
         android:textSize="12sp" />
 
@@ -38,7 +39,7 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="16dp"
         android:gravity="center"
-        android:text="作者 / Author"
+        android:text="Author"
         android:textColor="#4A4E5E"
         android:textSize="10sp" />
 
@@ -46,7 +47,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:gravity="center"
-        android:text="min09577"
+        android:text="qaqmin"
         android:textColor="#4F6EF7"
         android:textSize="15sp"
         android:textStyle="bold" />
@@ -56,7 +57,7 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="12dp"
         android:gravity="center"
-        android:text="github.com/min09577/universal-downloader"
+        android:text="github.com/qaqmin/OmniDL"
         android:textColor="#6B7280"
         android:textSize="11sp" />
 </LinearLayout>

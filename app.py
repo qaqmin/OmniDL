@@ -1,3 +1,9 @@
+# OmniDL - Local Android Media Downloader
+# Copyright (C) 2026 qaqmin <https://github.com/qaqmin/OmniDL>
+# Licensed under GNU AGPL v3.0
+__author__ = "qaqmin"
+__repo__ = "https://github.com/qaqmin/OmniDL"
+
 #!/usr/bin/env python3
 """
 万能下载器 - 全网图片/视频智能下载

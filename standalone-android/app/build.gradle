@@ -1,11 +1,14 @@
+// OmniDL - Local Android Media Downloader
+// Copyright (C) 2026 qaqmin <https://github.com/qaqmin/OmniDL>
+// Licensed under GNU AGPL v3.0
+
 apply plugin: 'com.android.application'
 apply plugin: 'org.jetbrains.kotlin.android'
 apply plugin: 'com.chaquo.python'
 apply plugin: 'com.google.protobuf'
 
-// 构建机 Python 解释器：优先 PYTHON_PATH（Windows 本地显式指定），否则探测
-// uv 安装的 3.12（ci-build 系统 python3 是 3.13，Chaquopy 16 只支持到 3.12），
-// 最后回落 python3（本地/Linux 通用）。
+// Build-time Python interpreter: prefer PYTHON_PATH, then uv-installed Python 3.12
+// (Chaquopy 16 supports up to Python 3.12), and finally fall back to system python3.
 def _buildPython = System.getenv('PYTHON_PATH')
 if (!_buildPython) {
     def _pyCands = [
@@ -15,9 +18,9 @@ if (!_buildPython) {
     _buildPython = _pyCands.find { new File(it).exists() } ?: "python3"
 }
 
-// ── 签名配置（密钥与口令绝不入库）──────────────────────────────────────────
-// 读取顺序：环境变量 > signing/keystore.properties（已 gitignore）> 默认值。
-// keystore 不存在时自动回退 debug 签名，clone 后可直接 assembleDebug。
+// Signing configuration (keystores and passwords are never committed to Git).
+// Resolution order: environment variables > signing/keystore.properties (gitignored) > defaults.
+// Falls back to debug signing when the keystore file does not exist.
 def _ksProps = new Properties()
 def _ksPropsFile = rootProject.file('../signing/keystore.properties')
 if (_ksPropsFile.exists()) {
@@ -37,11 +40,14 @@ android {
         applicationId 'com.min0777.universaldownloader'
         minSdk 26
         targetSdk 34
-        versionCode 58
-        versionName 'ai.1.0.43'
+        versionCode 59
+        versionName 'ai.1.0.44'
+
+        buildConfigField "String", "AUTHOR", '"qaqmin"'
+        buildConfigField "String", "REPO_URL", '"https://github.com/qaqmin/OmniDL"'
 
         ndk {
-            // ffmpeg-kit AAR 含4个ABI, packagingOptions 过滤后 APK 仅含这两个
+            // Keep only arm64-v8a and x86_64 from the bundled ffmpeg-kit AAR
             abiFilters 'arm64-v8a', 'x86_64'
         }
 
@@ -94,12 +100,11 @@ android {
     }
 
     signingConfigs {
-        // 密钥库与口令绝不入库：优先环境变量，其次 signing/keystore.properties（已 gitignore）
         if (_hasSigning) {
             appSign {
                 storeFile _ksFile
                 storePassword _env('UD_STORE_PASSWORD', '')
-                keyAlias _env('UD_KEY_ALIAS', 'universaldownloader')
+                keyAlias _env('UD_KEY_ALIAS', 'omnidl_qaqmin')
                 keyPassword _env('UD_KEY_PASSWORD', '')
             }
         }
@@ -127,6 +132,7 @@ android {
 
     buildFeatures {
         viewBinding true
+        buildConfig true
     }
 }
 

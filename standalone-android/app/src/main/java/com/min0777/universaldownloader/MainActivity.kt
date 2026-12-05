@@ -1,3 +1,7 @@
+// OmniDL - Local Android Media Downloader
+// Copyright (C) 2026 qaqmin <https://github.com/qaqmin/OmniDL>
+// Licensed under GNU AGPL v3.0
+
 package com.min0777.universaldownloader
 
 import android.content.ClipData
@@ -74,7 +78,7 @@ class MainActivity : AppCompatActivity() {
             if (authorTapTimes.size >= 5) {
                 authorTapTimes.clear()
                 binding.tvAuthor.removeCallbacks(openRepoRunnable)
-                addLog("[BiliGrpcTest] 触发 gRPC 试看实验...")
+                addLog("[BiliGrpcTest] Triggering gRPC preview experiment...")
                 Thread {
                     val json = com.min0777.universaldownloader.bili.BiliGrpcBridge.testTrial(883362563L, 196018899L)
                     addLog("[BiliGrpcTest] $json")
@@ -83,13 +87,13 @@ class MainActivity : AppCompatActivity() {
                 binding.tvAuthor.removeCallbacks(openRepoRunnable)
                 binding.tvAuthor.postDelayed(openRepoRunnable, 2500)
                 if (authorTapTimes.size >= 3) {
-                    Toast.makeText(this, "再点 ${5 - authorTapTimes.size} 次触发调试实验", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "Tap ${5 - authorTapTimes.size} more times to trigger debug experiment", Toast.LENGTH_SHORT).show()
                 }
             }
         }
         // ⚙ 关于入口（设置式）：仓库地址 / 检查更新 / 作者信息
         binding.btnSettings.setOnClickListener { AboutBox.show(this, isStartup = false) }
-        addLog("=== 全能下载器 ${binding.tvVersion.text} 启动 ===")
+        addLog("=== OmniDL ${binding.tvVersion.text} (qaqmin/OmniDL) started ===")
         handleSharedIntent()
         // 开屏弹窗：展示仓库地址与作者，带「去 GitHub」「检查更新」入口
         binding.root.post {
@@ -116,7 +120,7 @@ class MainActivity : AppCompatActivity() {
         val text = logLines.joinToString("\n")
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText("log", text))
-        Toast.makeText(this, "日志已复制 (${logLines.size} 行)", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "Log copied (${logLines.size} lines)", Toast.LENGTH_SHORT).show()
     }
 
     // ========== URL 提取 ==========
@@ -136,7 +140,7 @@ class MainActivity : AppCompatActivity() {
             // 双URL粘连损坏（如 "…/ihttps://…/RNBho6T/"）：截取到第一个路径结尾
             val secondHttp = best.indexOf("http", 8)
             if (secondHttp > 0) best = best.substring(0, secondHttp).trimEnd('/', 'i')
-            addLog("URL提取: $best")
+            addLog("URL extracted: $best")
             return best.trimEnd('.', ',', ';', '!', '?', ')', ']', '}', '"', '\'')
         }
 
@@ -146,13 +150,13 @@ class MainActivity : AppCompatActivity() {
             val sub = text.substring(httpIdx)
             val endIdx = sub.indexOf(' ').let { if (it < 0) sub.length else it }
             val raw = sub.substring(0, endIdx).trimEnd('.', ',', ';', '"')
-            addLog("URL提取(fallback): $raw")
+            addLog("URL extracted (fallback): $raw")
             return raw
         }
 
-        addLog("URL提取失败，原文: $text")
+        addLog("URL extraction failed, raw: $text")
         if (text.contains("抖音")) {
-            addLog("提示: 抖音极速版口令可能不含链接，请用抖音App分享时选择「复制链接」或直接粘贴 v.douyin.com 链接")
+            addLog("Tip: Douyin Lite share text may not include a link; choose Copy Link or paste a v.douyin.com URL directly")
         }
         return text.trim()
     }
@@ -182,8 +186,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnDownload.setOnClickListener {
-            // 如果刚下载完，按钮是"打开文件"
-            if (binding.btnDownload.text == "📂 打开文件") {
+            // 如果刚下载完，按钮是"Open File"
+            if (binding.btnDownload.text == "📂 Open File") {
                 lastFilePath?.let { openFile(it) }
                 return@setOnClickListener
             }
@@ -216,7 +220,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnCopyLog.setOnClickListener { copyLog() }
         binding.btnClearLog.setOnClickListener {
             logLines.clear()
-            binding.tvLog.text = "日志已清空"
+            binding.tvLog.text = "Log cleared"
         }
 
         // 平台登录按钮
@@ -231,7 +235,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openLogin(platform: String) {
-        addLog("打开登录页: $platform")
+        addLog("Opening login page: $platform")
         val intent = Intent(this, LoginActivity::class.java)
         intent.putExtra("platform", platform)
         startActivity(intent)
@@ -240,7 +244,7 @@ class MainActivity : AppCompatActivity() {
     private fun handleSharedIntent() {
         if (intent?.action == android.content.Intent.ACTION_SEND) {
             intent.getStringExtra(android.content.Intent.EXTRA_TEXT)?.let { text ->
-                addLog("收到分享: ${text.take(100)}...")
+                addLog("Received share intent: ${text.take(100)}...")
                 val url = extractUrl(text)
                 binding.etUrl.setText(url)
                 analyzeUrl(url)
@@ -254,21 +258,21 @@ class MainActivity : AppCompatActivity() {
         // P3: isDownloading 拦截时给用户可见反馈（此前静默 return 连 Toast 都没有）；
         // isAnalyzing 去重——连点不把 N 个任务串进单线程池各 25s
         if (isDownloading) {
-            Toast.makeText(this, "正在下载中，请等待完成后再识别", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Download in progress, please wait before detecting", Toast.LENGTH_SHORT).show()
             return
         }
         if (isAnalyzing) {
-            Toast.makeText(this, "正在解析中，请稍候", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Analyzing, please wait", Toast.LENGTH_SHORT).show()
             return
         }
         isAnalyzing = true
         binding.progressBar.visibility = View.VISIBLE
         binding.layoutProgress.visibility = View.VISIBLE
-        binding.tvProgress.text = "解析中..."
+        binding.tvProgress.text = "Analyzing..."
         binding.layoutResult.visibility = View.GONE
 
         addLog("---")
-        addLog("开始分析: $url")
+        addLog("Analyzing: $url")
 
         lifecycleScope.launch {
             try {
@@ -291,54 +295,54 @@ class MainActivity : AppCompatActivity() {
                 if (result.getBoolean("success")) {
                     val imgCount = result.optInt("images_count", 0)
                     if (imgCount > 0) {
-                        binding.tvResultTitle.text = result.optString("title", "小红书图文")
-                        binding.tvResultPlatform.text = "小红书图文 · 共 ${imgCount} 张图片"
-                        binding.btnDownload.text = "下载图片 (${imgCount}张)"
+                        binding.tvResultTitle.text = result.optString("title", "Xiaohongshu Post")
+                        binding.tvResultPlatform.text = "Xiaohongshu · ${imgCount} images"
+                        binding.btnDownload.text = "Download Images (${imgCount})"
                     } else if (result.getBoolean("success") && result.optInt("formats_count", 0) > 0) {
-                        binding.tvResultTitle.text = result.optString("title", "未知")
+                        binding.tvResultTitle.text = result.optString("title", "Unknown")
                         binding.tvResultPlatform.text = "上传者: ${result.optString("uploader", "")}"
-                        binding.btnDownload.text = "下载视频"
+                        binding.btnDownload.text = "Download Video"
                     } else {
-                        binding.tvResultTitle.text = result.optString("title", "未知")
+                        binding.tvResultTitle.text = result.optString("title", "Unknown")
                         binding.tvResultPlatform.text = "上传者: ${result.optString("uploader", "")}"
-                        binding.btnDownload.text = "下载视频"
+                        binding.btnDownload.text = "Download Video"
                     }
                     binding.layoutResult.visibility = View.VISIBLE
                     binding.btnDownload.isEnabled = true
                     addLog("✓ 识别成功: ${result.optString("title", "")}")
                 } else if (result.optBoolean("is_image", false)) {
-                    binding.tvResultTitle.text = "图片文件"
-                    binding.tvResultPlatform.text = "直链图片"
+                    binding.tvResultTitle.text = "Image File"
+                    binding.tvResultPlatform.text = "Direct Image"
                     binding.layoutResult.visibility = View.VISIBLE
                     binding.btnDownload.isEnabled = true
-                    binding.btnDownload.text = "下载图片"
-                    addLog("✓ 识别为图片直链")
+                    binding.btnDownload.text = "Download Image"
+                    addLog("✓ Detected direct image link")
                 } else {
-                    val errMsg = result.optString("error", "未知错误")
-                    addLog("✗ 分析失败: $errMsg")
+                    val errMsg = result.optString("error", "Unknown error")
+                    addLog("✗ Analysis failed: $errMsg")
                     // P2②: 超时不再落 tryExtractImages 双吃第二个 25s——
                     // 挂死场景下兜底同样挂死（P1-1 已同守护）且最坏 50s；
                     // timeout=true 直接出错误文案收束
                     if (result.optBoolean("timeout", false)) {
-                        addLog("✗ $errMsg（超时已跳过网页图片兜底）")
+                        addLog("✗ $errMsg (timed out, skipped web image fallback)")
                         Toast.makeText(this@MainActivity, errMsg, Toast.LENGTH_LONG).show()
                     } else {
-                        Toast.makeText(this@MainActivity, "识别失败，尝试提取网页图片...", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this@MainActivity, "Detection failed, trying web image extraction...", Toast.LENGTH_SHORT).show()
                         tryExtractImages(url)
                     }
                 }
             } catch (e: Exception) {
                 hideProgress()
-                addLog("✗ 分析异常: ${e.message}")
-                addLog("堆栈: ${e.stackTraceToString().take(300)}")
-                Toast.makeText(this@MainActivity, "异常: ${e.message}", Toast.LENGTH_LONG).show()
+                addLog("✗ Analysis error: ${e.message}")
+                addLog("Stack: ${e.stackTraceToString().take(300)}")
+                Toast.makeText(this@MainActivity, "Error: ${e.message}", Toast.LENGTH_LONG).show()
                 tryExtractImages(url)
             }
         }
     }
 
     private fun tryExtractImages(url: String) {
-        addLog("尝试提取网页图片...")
+        addLog("Extracting images from webpage...")
         lifecycleScope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
@@ -348,24 +352,24 @@ class MainActivity : AppCompatActivity() {
                 if (result.getBoolean("success")) {
                     val total = result.getInt("total")
                     if (total > 0) {
-                        binding.tvResultTitle.text = "找到 $total 张图片"
-                        binding.tvResultPlatform.text = "网页图片提取"
+                        binding.tvResultTitle.text = "Found $total images"
+                        binding.tvResultPlatform.text = "Webpage Image Extractor"
                         binding.layoutResult.visibility = View.VISIBLE
                         binding.btnDownload.isEnabled = true
-                        binding.btnDownload.text = "下载图片"
-                        addLog("✓ 找到 $total 张图片")
+                        binding.btnDownload.text = "Download Image"
+                        addLog("✓ Found $total images")
                     } else {
-                        addLog("✗ 未找到图片")
-                        Toast.makeText(this@MainActivity, "页面中未找到图片", Toast.LENGTH_SHORT).show()
+                        addLog("✗ No images found")
+                        Toast.makeText(this@MainActivity, "No images found on page", Toast.LENGTH_SHORT).show()
                     }
                 } else {
-                    val errMsg = result.optString("error", "未知错误")
-                    addLog("✗ 图片提取失败: $errMsg")
-                    Toast.makeText(this@MainActivity, "无法识别: $errMsg", Toast.LENGTH_LONG).show()
+                    val errMsg = result.optString("error", "Unknown error")
+                    addLog("✗ Image extraction failed: $errMsg")
+                    Toast.makeText(this@MainActivity, "Unable to detect: $errMsg", Toast.LENGTH_LONG).show()
                 }
             } catch (e: Exception) {
-                addLog("✗ 图片提取异常: ${e.message}")
-                Toast.makeText(this@MainActivity, "解析失败: ${e.message}", Toast.LENGTH_LONG).show()
+                addLog("✗ Image extraction error: ${e.message}")
+                Toast.makeText(this@MainActivity, "Parse failed: ${e.message}", Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -375,10 +379,10 @@ class MainActivity : AppCompatActivity() {
         isDownloading = true
         binding.progressBar.visibility = View.VISIBLE
         binding.layoutProgress.visibility = View.VISIBLE
-        binding.tvProgress.text = "解析口令候选..."
+        binding.tvProgress.text = "Resolving share-text candidates..."
         binding.btnDownload.isEnabled = false
         addLog("---")
-        addLog("抖音口令：搜索候选作品（约 20s）...")
+        addLog("Douyin share text: searching candidates (~20s)...")
         lifecycleScope.launch {
             try {
                 val arr = withContext(Dispatchers.IO) { PythonBridge.douyinCandidates(text) }
@@ -386,42 +390,42 @@ class MainActivity : AppCompatActivity() {
                 isDownloading = false
                 binding.btnDownload.isEnabled = true
                 if (arr.length() == 0) {
-                    addLog("✗ 口令候选为空（未登录抖音 / 触发验证码 / 搜索无结果）")
+                    addLog("✗ No candidates found (not logged into Douyin / CAPTCHA / no results)")
                     Toast.makeText(this@MainActivity,
-                        "口令解析失败：先在本 App 内登录抖音，或改用含 v.douyin.com 的分享链接",
+                        "Share-text lookup failed: log into Douyin in-app first, or paste a v.douyin.com share link",
                         Toast.LENGTH_LONG).show()
                     return@launch
                 }
                 val labels = Array(arr.length()) { i ->
                     val o = arr.getJSONObject(i)
-                    val t = o.optString("title").replace(10.toChar().toString(), " ").ifBlank { "(无标题)" }
+                    val t = o.optString("title").replace(10.toChar().toString(), " ").ifBlank { "(Untitled)" }
                     val n = o.optInt("imgs", 0)
                     val author = o.optString("author").ifBlank { "?" }
-                    val kindLabel = if (o.optString("kind") == "note") "图文 " + n + " 张" else "视频"
+                    val kindLabel = if (o.optString("kind") == "note") "Photos (" + n + ")" else "Video"
                     kindLabel + " ｜ " + author + " ｜ " + t.take(26)
                 }
-                addLog("候选 " + arr.length() + " 条，等待选择")
+                addLog("Found " + arr.length() + " candidates, awaiting selection")
                 AlertDialog.Builder(this@MainActivity)
-                    .setTitle("选择要下载的作品（" + arr.length() + " 条）")
+                    .setTitle("Select item to download (" + arr.length() + ")")
                     .setItems(labels) { _, which ->
                         val aid = arr.getJSONObject(which).optString("aid")
-                        addLog("选中候选: " + aid)
+                        addLog("Selected candidate: " + aid)
                         startDownload("https://www.iesdouyin.com/share/note/" + aid + "/")
                     }
-                    .setNegativeButton("取消", null)
+                    .setNegativeButton("Cancel", null)
                     .show()
             } catch (e: Exception) {
                 hideProgress()
                 isDownloading = false
                 binding.btnDownload.isEnabled = true
-                addLog("✗ 口令候选异常: " + e.message)
+                addLog("✗ Candidate lookup error: " + e.message)
             }
         }
     }
 
     private fun startDownload(url: String) {
         if (isDownloading) {
-            Toast.makeText(this, "正在下载中，请等待完成", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Download in progress, please wait", Toast.LENGTH_SHORT).show()
             return
         }
         // 抖音极速版纯文本口令（无链接/无 ID）：口令只能靠搜索近似定位，
@@ -433,12 +437,12 @@ class MainActivity : AppCompatActivity() {
         isDownloading = true
         binding.progressBar.visibility = View.VISIBLE
         binding.layoutProgress.visibility = View.VISIBLE
-        binding.tvProgress.text = "准备下载..."
+        binding.tvProgress.text = "Preparing download..."
         binding.tvSpeed.text = ""
         binding.btnDownload.isEnabled = false
 
         addLog("---")
-        addLog("开始下载: $url")
+        addLog("Starting download: $url")
 
         lifecycleScope.launch {
             try {
@@ -450,7 +454,7 @@ class MainActivity : AppCompatActivity() {
                         // P2-1: 每张图回调刷新进度 UI（"saved <文件名>" 显示已落盘文件，不重复前缀）
                         PythonBridge.downloadImage(url) { pct, speed ->
                             runOnUiThread {
-                                binding.tvProgress.text = if (speed.startsWith("saved ")) speed.removePrefix("saved ").let { "已保存: $it" } else "$pct%"
+                                binding.tvProgress.text = if (speed.startsWith("saved ")) speed.removePrefix("saved ").let { "Saved: $it" } else "$pct%"
                             }
                         }
                     else
@@ -491,11 +495,11 @@ class MainActivity : AppCompatActivity() {
                                 }
                             }
                             if (merged != null) {
-                                addLog("✓ 动图合成完成: ${File(merged).name} (${File(merged).length()/1024/1024}MB)")
+                                addLog("✓ Ugoira merged: ${File(merged).name} (${File(merged).length()/1024/1024}MB)")
                                 // 合并产物是 app 私有 cache 文件 → 必须再走 MediaStore 落盘到 Download/
                                 saveToMediaStore(merged, baseName)
                             } else {
-                                addLog("⚠ 动图合成失败, 已保留 ${tempFiles.size} 张帧图")
+                                addLog("⚠ Ugoira merge failed, kept ${tempFiles.size} frame images")
                                 null
                             }
                         } else if (result.optBoolean("needs_remux", false) && tempFiles.size >= 2) {
@@ -510,12 +514,12 @@ class MainActivity : AppCompatActivity() {
                                 }
                             }
                             if (merged != null) {
-                                addLog("✓ 音视频拼装完成: ${File(merged).name} (${File(merged).length()/1024/1024}MB)")
+                                addLog("✓ Audio/video merged: ${File(merged).name} (${File(merged).length()/1024/1024}MB)")
                                 tempFiles.forEach { f -> runCatching { File(f).delete() } }
                                 // 合并产物是 app 私有 cache 文件 → 必须再走 MediaStore 落盘到 Download/
                                 saveToMediaStore(merged, baseName)
                             } else {
-                                addLog("⚠ 拼装失败, 保留分离的视频文件")
+                                addLog("⚠ Merge failed, kept unmerged video file")
                                 null
                             }
                         } else if (result.optBoolean("needs_remux", false) && tempFiles.size == 1 &&
@@ -531,11 +535,11 @@ class MainActivity : AppCompatActivity() {
                                 }
                             }
                             if (merged != null) {
-                                addLog("✓ MP4 封装完成: ${File(merged).name} (${File(merged).length()/1024/1024}MB)")
+                                addLog("✓ MP4 remuxed: ${File(merged).name} (${File(merged).length()/1024/1024}MB)")
                                 runCatching { File(tempFiles[0]).delete() }
                                 saveToMediaStore(merged, baseName)
                             } else {
-                                addLog("⚠ MP4 封装失败, 保留 TS 文件")
+                                addLog("⚠ MP4 remux failed, kept TS file")
                                 null
                             }
                         } else null
@@ -555,12 +559,12 @@ class MainActivity : AppCompatActivity() {
                     lastFilePath = savedPath
                     lastDownloadUrl = url
                     addLog("✓ 下载完成: $filename (${String.format("%.1f", sizeMb)} MB, ${tempFiles.size}个文件)")
-                    addLog("   已保存到: $savedPath")
+                    addLog("   Saved to: $savedPath")
                     binding.tvResultTitle.text = "✅ $filename"
                     binding.tvResultPlatform.text = "${String.format("%.1f", sizeMb)} MB | 已保存"
                     binding.layoutResult.visibility = View.VISIBLE
                     binding.btnDownload.isEnabled = true
-                    binding.btnDownload.text = "📂 打开文件"
+                    binding.btnDownload.text = "📂 Open File"
                     addHistory(url, filename, savedPath, sizeMb)
                 } else {
                     addLog("✗ 下载失败: ${result.optString("error")}")
@@ -568,12 +572,12 @@ class MainActivity : AppCompatActivity() {
                 }
             } catch (e: Exception) {
                 hideProgress()
-                addLog("✗ 下载异常: ${e.message}")
-                Toast.makeText(this@MainActivity, "错误: ${e.message}", Toast.LENGTH_LONG).show()
+                addLog("✗ Download error: ${e.message}")
+                Toast.makeText(this@MainActivity, "Error: ${e.message}", Toast.LENGTH_LONG).show()
             } finally {
                 isDownloading = false
                 binding.btnDownload.isEnabled = true
-                binding.btnDownload.text = "下载"
+                binding.btnDownload.text = "Download"
             }
         }
     }
@@ -592,8 +596,8 @@ class MainActivity : AppCompatActivity() {
         try {
             val file = File(path)
             if (!file.exists()) {
-                Toast.makeText(this, "文件不存在: $path", Toast.LENGTH_LONG).show()
-                addLog("文件不存在: $path")
+                Toast.makeText(this, "File not found: $path", Toast.LENGTH_LONG).show()
+                addLog("File not found: $path")
                 return
             }
             val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", file)
@@ -609,10 +613,10 @@ class MainActivity : AppCompatActivity() {
                 setDataAndType(uri, mime)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            startActivity(Intent.createChooser(intent, "打开文件"))
+            startActivity(Intent.createChooser(intent, "Open File"))
         } catch (e: Exception) {
-            addLog("打开文件失败: ${e.message}")
-            Toast.makeText(this, "无法打开: ${e.message}", Toast.LENGTH_SHORT).show()
+            addLog("Failed to open file: ${e.message}")
+            Toast.makeText(this, "Cannot open file: ${e.message}", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -627,7 +631,7 @@ class MainActivity : AppCompatActivity() {
      * (扩展名由 saveToMediaStore 按临时文件真实类型决定)
      */
     private fun multiName(displayName: String, n: Int): String {
-        val base = displayName.replace(Regex("\\s*\\(\\d+张图\\)$"), "")
+        val base = displayName.replace(Regex("\\s*\\(\\d+\\s*(?:images?|张图)\\)$"), "")
         return "${base}_$n"
     }
 
@@ -683,7 +687,7 @@ class MainActivity : AppCompatActivity() {
 
             return "/sdcard/Download/$nameWithType"
         } catch (e: Exception) {
-            addLog("MediaStore 保存失败: ${e.message}, 使用原始路径")
+            addLog("MediaStore save failed: ${e.message}, using original path")
             return tempPath
         }
     }

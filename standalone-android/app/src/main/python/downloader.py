@@ -1,3 +1,9 @@
+# OmniDL - Local Android Media Downloader
+# Copyright (C) 2026 qaqmin <https://github.com/qaqmin/OmniDL>
+# Licensed under GNU AGPL v3.0
+__author__ = "qaqmin"
+__repo__ = "https://github.com/qaqmin/OmniDL"
+
 """
 万能下载器 - Android 端 Python 下载引擎
 通过 Chaquopy 在 Android 上直接运行 yt-dlp

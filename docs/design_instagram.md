@@ -1,3 +1,4 @@
+<!-- OmniDL - Copyright (C) 2026 qaqmin <https://github.com/qaqmin/OmniDL> -->
 # Instagram 平台接入架构设计（A 线：单账号 + yt-dlp 管线）
 
 > 项目：universal-downloader（OmniDL） · 仓库 `qaqmin/OmniDL`

@@ -1,3 +1,4 @@
+# OmniDL - Copyright (C) 2026 qaqmin <https://github.com/qaqmin/OmniDL>
 # Python
 __pycache__/
 *.py[cod]
@@ -68,13 +69,12 @@ ui_*.xml
 rebuild*.log
 tests/_douyin_*.py
 tests/_ixigua_*.py
-tests/_probe_*.py
 _px_ugoira_tmp/
 
-# 云构建取回产物（勿入库）
+# Cloud build artifacts (do not commit)
 artifacts/
 
-# 签名密钥与口令（绝不入库）
+# Signing keystores and passwords (never commit)
 signing/*.jks
 signing/*.keystore
 signing/*.p12

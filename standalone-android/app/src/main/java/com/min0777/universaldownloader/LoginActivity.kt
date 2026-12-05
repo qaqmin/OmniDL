@@ -1,3 +1,7 @@
+// OmniDL - Local Android Media Downloader
+// Copyright (C) 2026 qaqmin <https://github.com/qaqmin/OmniDL>
+// Licensed under GNU AGPL v3.0
+
 package com.min0777.universaldownloader
 
 import android.annotation.SuppressLint
@@ -36,7 +40,7 @@ class LoginActivity : AppCompatActivity() {
 
         tvTitle.text = title
         if (restored) {
-            Toast.makeText(this, "已从备份恢复登录态，无需重新登录", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Restored login session from backup; no need to sign in again", Toast.LENGTH_LONG).show()
         }
 
         setupWebView(platform)
@@ -55,11 +59,11 @@ class LoginActivity : AppCompatActivity() {
             val cookiesLogin = cm.getCookie(loginUrl) ?: ""
             val cookie = if (cookiesMain.isNotEmpty()) cookiesMain else cookiesLogin
             val msg = if (cookiesMain.isNotEmpty()) {
-                "登录成功！Cookies: ${cookiesMain.take(50)}..."
+                "Login successful! Cookies: ${cookiesMain.take(50)}..."
             } else if (cookiesLogin.isNotEmpty()) {
-                "登录部分成功，请稍候..."
+                "Login partially detected, please wait..."
             } else {
-                "未检测到登录Cookies，请确认已登录"
+                "No login cookies detected; please make sure you are signed in"
             }
             // 备份 cookie 到公共外部存储（防 uninstall/清除数据丢失，重装后自动恢复）。
             // 注意：App 外部目录（getExternalFilesDir）会被 pm clear 连带清除——实测。
@@ -246,16 +250,16 @@ class LoginActivity : AppCompatActivity() {
     }
 
     private fun getPlatformTitle(platform: String): String = when (platform) {
-        "bilibili" -> "登录 B站"
-        "xiaohongshu" -> "登录 小红书"
-        "douyin" -> "登录 抖音"
-        "weibo" -> "登录 微博"
-        "kuaishou" -> "登录 快手"
-        "yuanbao" -> "登录 腾讯元宝（微信视频号下载需要）"
-        "youtube" -> "登录 YouTube（可选，会员登录后可下载会员级画质）"
-        "instagram" -> "登录 Instagram（可选，登录后可下载需登录的帖子）"
-        "pixiv" -> "登录 Pixiv（可选，登录后可下载 R-18 / 需登录作品）"
-        else -> "平台登录"
+        "bilibili" -> "Sign in to Bilibili"
+        "xiaohongshu" -> "Sign in to Xiaohongshu"
+        "douyin" -> "Sign in to Douyin"
+        "weibo" -> "Sign in to Weibo"
+        "kuaishou" -> "Sign in to Kuaishou"
+        "yuanbao" -> "Sign in to Tencent Yuanbao (required for WeChat Channels)"
+        "youtube" -> "Sign in to YouTube (optional, unlocks member quality)"
+        "instagram" -> "Sign in to Instagram (optional, for login-gated posts)"
+        "pixiv" -> "Sign in to Pixiv (optional, for login-gated works)"
+        else -> "Platform Login"
     }
 
     @Suppress("DEPRECATION")

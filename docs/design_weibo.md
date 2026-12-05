@@ -1,3 +1,4 @@
+<!-- OmniDL - Copyright (C) 2026 qaqmin <https://github.com/qaqmin/OmniDL> -->
 # 微博（Weibo）平台接入架构设计
 
 > 项目：universal-downloader（OmniDL） · 仓库 `qaqmin/OmniDL` · 模块 `standalone-android`（`com.min0777.universaldownloader`）

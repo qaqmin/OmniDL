@@ -1,3 +1,9 @@
+# OmniDL - Local Android Media Downloader
+# Copyright (C) 2026 qaqmin <https://github.com/qaqmin/OmniDL>
+# Licensed under GNU AGPL v3.0
+__author__ = "qaqmin"
+__repo__ = "https://github.com/qaqmin/OmniDL"
+
 # -*- coding: utf-8 -*-
 """抖音图文 / 实况照片专管线（独立模块，供 downloader.download_image 调用）。
 

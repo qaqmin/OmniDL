@@ -1,3 +1,4 @@
+<!-- OmniDL - Copyright (C) 2026 qaqmin <https://github.com/qaqmin/OmniDL> -->
 # 贴吧（tieba.baidu.com）接入设计
 
 > 状态：**已实现并交付**（落地记录见 §8；实现提交 `81f5552` / `accc251` / `5362f47` / `681c5c8`）

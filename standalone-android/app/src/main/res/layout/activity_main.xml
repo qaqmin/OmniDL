@@ -7,7 +7,7 @@
     android:background="#0F1117"
     android:fitsSystemWindows="true">
 
-    <!-- 顶部标题 -->
+    <!-- Header -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -19,7 +19,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="全能下载器"
+            android:text="OmniDL"
             android:textColor="#4F6EF7"
             android:textSize="22sp"
             android:textStyle="bold" />
@@ -31,7 +31,7 @@
             android:background="@drawable/bg_button_small"
             android:paddingHorizontal="8dp"
             android:paddingVertical="3dp"
-            android:text="by min09577"
+            android:text="by qaqmin"
             android:textColor="#8A93B2"
             android:textSize="10sp"
             android:layout_marginEnd="8dp" />
@@ -52,12 +52,12 @@
             android:clickable="true"
             android:focusable="true"
             android:padding="8dp"
-            android:text="📋 粘贴"
+            android:text="📋 Paste"
             android:textColor="@android:color/white"
             android:textSize="13sp" />
     </LinearLayout>
 
-    <!-- URL 输入区 -->
+    <!-- URL Input -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -69,7 +69,7 @@
             android:layout_width="match_parent"
             android:layout_height="52dp"
             android:background="@drawable/bg_input"
-            android:hint="粘贴视频/图片链接..."
+            android:hint="Paste video/image link..."
             android:inputType="textUri"
             android:maxLines="1"
             android:paddingHorizontal="16dp"
@@ -90,7 +90,7 @@
                 android:layout_height="48dp"
                 android:layout_marginEnd="8dp"
                 android:layout_weight="1"
-                android:text="识别"
+                android:text="Detect"
                 android:textColor="@android:color/white" />
 
             <Button
@@ -101,12 +101,12 @@
                 android:layout_weight="1"
                 android:backgroundTint="#F59E0B"
                 android:enabled="false"
-                android:text="下载"
+                android:text="Download"
                 android:textColor="@android:color/white" />
         </LinearLayout>
     </LinearLayout>
 
-    <!-- 平台登录 -->
+    <!-- Platform Login -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -118,7 +118,7 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="登录:"
+            android:text="Login:"
             android:textColor="#5A5E6E"
             android:textSize="11sp" />
 
@@ -132,7 +132,7 @@
             android:focusable="true"
             android:paddingHorizontal="10dp"
             android:paddingVertical="4dp"
-            android:text="B站"
+            android:text="Bilibili"
             android:textColor="#FB7299"
             android:textSize="11sp" />
 
@@ -146,7 +146,7 @@
             android:focusable="true"
             android:paddingHorizontal="10dp"
             android:paddingVertical="4dp"
-            android:text="小红书"
+            android:text="XHS"
             android:textColor="#FF2442"
             android:textSize="11sp" />
 
@@ -160,7 +160,7 @@
             android:focusable="true"
             android:paddingHorizontal="10dp"
             android:paddingVertical="4dp"
-            android:text="抖音"
+            android:text="Douyin"
             android:textColor="#69C9D0"
             android:textSize="11sp" />
 
@@ -174,7 +174,7 @@
             android:focusable="true"
             android:paddingHorizontal="10dp"
             android:paddingVertical="4dp"
-            android:text="元宝"
+            android:text="Yuanbao"
             android:textColor="#3C7BFF"
             android:textSize="11sp" />
 
@@ -193,7 +193,7 @@
             android:textSize="11sp" />
     </LinearLayout>
 
-    <!-- 登录第二排 -->
+    <!-- Login Row 2 -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -246,12 +246,12 @@
             android:focusable="true"
             android:paddingHorizontal="10dp"
             android:paddingVertical="4dp"
-            android:text="微博"
+            android:text="Weibo"
             android:textColor="#E6162D"
             android:textSize="11sp" />
     </LinearLayout>
 
-    <!-- 解析结果 -->
+    <!-- Detection Result -->
     <LinearLayout
         android:id="@+id/layoutResult"
         android:layout_width="match_parent"
@@ -281,7 +281,7 @@
             android:textSize="13sp" />
     </LinearLayout>
 
-    <!-- 下载进度 -->
+    <!-- Download Progress -->
     <LinearLayout
         android:id="@+id/layoutProgress"
         android:layout_width="match_parent"
@@ -321,7 +321,7 @@
         </LinearLayout>
     </LinearLayout>
 
-    <!-- 下载历史标题 -->
+    <!-- Download History Header -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -334,7 +334,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="下载历史"
+            android:text="Download History"
             android:textColor="#E1E4ED"
             android:textSize="16sp"
             android:textStyle="bold" />
@@ -346,7 +346,7 @@
             android:clickable="true"
             android:focusable="true"
             android:padding="8dp"
-            android:text="清空"
+            android:text="Clear"
             android:textColor="#F87171"
             android:textSize="13sp" />
 
@@ -358,24 +358,24 @@
             android:focusable="true"
             android:padding="8dp"
             android:paddingStart="12dp"
-            android:text="⚙ 关于"
+            android:text="⚙ About"
             android:textColor="#8A93B2"
             android:textSize="13sp" />
     </LinearLayout>
 
-    <!-- 空状态 -->
+    <!-- Empty State -->
     <TextView
         android:id="@+id/tvEmptyHistory"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
         android:gravity="center"
-        android:text="暂无下载记录\n粘贴链接开始下载吧~"
+        android:text="No downloads yet\nPaste a link to start~"
         android:textAlignment="center"
         android:textColor="#5A5E6E"
         android:textSize="14sp" />
 
-    <!-- 历史列表 -->
+    <!-- History List -->
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/rvHistory"
         android:layout_width="match_parent"
@@ -386,7 +386,7 @@
         android:clipToPadding="false"
         android:paddingBottom="8dp" />
 
-    <!-- 日志区域 -->
+    <!-- Runtime Log -->
     <LinearLayout
         android:id="@+id/layoutLog"
         android:layout_width="match_parent"
@@ -407,7 +407,7 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="运行日志"
+                android:text="Runtime Log"
                 android:textColor="#5A5E6E"
                 android:textSize="11sp" />
 
@@ -418,7 +418,7 @@
                 android:clickable="true"
                 android:focusable="true"
                 android:padding="4dp"
-                android:text="📋 复制"
+                android:text="📋 Copy"
                 android:textColor="#4F6EF7"
                 android:textSize="11sp" />
 
@@ -430,7 +430,7 @@
                 android:focusable="true"
                 android:padding="4dp"
                 android:paddingStart="12dp"
-                android:text="清空"
+                android:text="Clear"
                 android:textColor="#F87171"
                 android:textSize="11sp" />
         </LinearLayout>
@@ -447,7 +447,7 @@
                 android:id="@+id/tvLog"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="等待操作..."
+                android:text="Waiting for action..."
                 android:textColor="#6B7280"
                 android:textSize="11sp"
                 android:fontFamily="monospace"
