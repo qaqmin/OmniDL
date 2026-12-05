@@ -82,7 +82,7 @@ class LoginActivity : AppCompatActivity() {
 
     companion object {
         /** 启动登录页前恢复备份 cookie（App 数据被清时自动还原，防重复登录触发风控） */
-        fun restoreBackupCookie(context: android.content.Context, platform: String): Boolean {
+        fun restoreBackupCookie(@Suppress("UNUSED_PARAMETER") context: android.content.Context, platform: String): Boolean {
             return try {
                 val f = java.io.File(
                     android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS),
@@ -258,6 +258,7 @@ class LoginActivity : AppCompatActivity() {
         else -> "平台登录"
     }
 
+    @Suppress("DEPRECATION")
     override fun onBackPressed() {
         if (webView.canGoBack()) {
             webView.goBack()

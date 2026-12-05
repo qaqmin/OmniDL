@@ -132,6 +132,9 @@ if __name__ == "__main__":
     test_parse_picture_list_static()
     test_parse_picture_list_live()
     test_analyze_weixin()
-    print("== unit tests OK, running real-link E2E ==")
-    test_download_real_links()
-    print("== ALL PASS ==")
+    if os.environ.get("OMNIDL_SKIP_E2E") == "1":
+        print("== unit tests OK (E2E skipped via OMNIDL_SKIP_E2E=1) ==")
+    else:
+        print("== unit tests OK, running real-link E2E ==")
+        test_download_real_links()
+        print("== ALL PASS ==")

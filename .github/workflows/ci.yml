@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  python-unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Python test dependencies
+        run: pip install requests certifi yt-dlp
+      - name: Run Python unit tests
+        env:
+          OMNIDL_SKIP_E2E: '1'
+        run: |
+          set -e
+          for f in tests/test_*_unit.py; do
+            echo "=== Running $f ==="
+            python "$f"
+          done
+
+  android-build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Run Kotlin unit tests & assembleDebug
+        working-directory: standalone-android
+        env:
+          PYTHON_PATH: python3
+        run: ./gradlew testDebugUnitTest assembleDebug --no-daemon

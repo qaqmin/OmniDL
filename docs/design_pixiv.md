@@ -1,6 +1,6 @@
 # Pixiv 平台接入架构设计
 
-> 项目：universal-downloader（OmniDL） · 仓库 `C:/Users/Min/universal-downloader` · 模块 `standalone-android`（`com.min0777.universaldownloader`）
+> 项目：universal-downloader（OmniDL） · 仓库 `qaqmin/OmniDL` · 模块 `standalone-android`（`com.min0777.universaldownloader`）
 > 现状：已支持 B站 / 小红书 / 抖音 / 元宝 / YouTube / Instagram / Twitter / 微博 / TikTok / 微信图文 / 91porna / missav / avbebe 等
 > 形态基准：**Instagram 段（downloader.py 2416–2707）** 为最新、最完整的平台模板（含多图 API 管线）
 > 本文件为**架构设计**，不含实现。

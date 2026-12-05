@@ -76,9 +76,8 @@ object DouyinWebViewResolver {
         latchRef.set(latch)
 
         mainHandler.post {
-            var webView: WebView? = null
             try {
-                webView = createWebView()
+                val webView = createWebView()
                 activeWebView = webView
                 attachAndLoad(webView, url)
             } catch (t: Throwable) {
@@ -119,7 +118,6 @@ object DouyinWebViewResolver {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun attachAndLoad(wv: WebView, url: String) {
-        val main = Handler(Looper.getMainLooper())
         wv.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(
                 view: WebView, request: WebResourceRequest

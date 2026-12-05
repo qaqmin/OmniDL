@@ -1,6 +1,6 @@
 # 微博（Weibo）平台接入架构设计
 
-> 项目：universal-downloader（OmniDL） · 仓库 `C:/Users/Min/universal-downloader` · 模块 `standalone-android`（`com.min0777.universaldownloader`）
+> 项目：universal-downloader（OmniDL） · 仓库 `qaqmin/OmniDL` · 模块 `standalone-android`（`com.min0777.universaldownloader`）
 > 现状：`detect_platform`（downloader.py L4322）域名表已挂 `"weibo": ["weibo.com", "weibo.cn"]`（L4333），但**无专管线**，图文/视频全靠 yt-dlp 兜底；访客身份下 `WeiboIE` 高频失败。
 > 形态基准：**Instagram 段（downloader.py L2436–2727）** 与 **Pixiv 段（L2730–3048）** —— 多图逐张下载 + 魔数校验 + 双域 cookie fallback + 形态放行。
 > 本文档为**架构设计，不含实现**。

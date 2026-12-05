@@ -20,7 +20,7 @@ def _fix_ssl():
         import certifi
         os.environ['SSL_CERT_FILE'] = certifi.where()
         os.environ['REQUESTS_CA_BUNDLE'] = certifi.where()
-    except:
+    except Exception:
         pass
 _fix_ssl()
 
@@ -53,10 +53,33 @@ def _fix_proxy():
 # P2④: daemon 竞态——首次识别可能早于探测完成而未走代理。探测线程 join(3)：
 # 首次 import downloader 的调用（Kotlin 守护线程内）有界等待 3s，探测完成后再执行；
 # 探测本身 timeout=2+8 有界，3s join 只等 TCP 探测段，不会拖死识别链路。
+def _is_android_emulator():
+    if os.environ.get("OMNIDL_ENABLE_EMU_PROXY") == "1":
+        return True
+    try:
+        from android.os import Build
+        fp = str(Build.FINGERPRINT or "").lower()
+        model = str(Build.MODEL or "").lower()
+        hw = str(Build.HARDWARE or "").lower()
+        brand = str(Build.BRAND or "").lower()
+        device = str(Build.DEVICE or "").lower()
+        return (
+            fp.startswith("generic")
+            or fp.startswith("unknown")
+            or "emulator" in model
+            or "android sdk built for" in model
+            or "goldfish" in hw
+            or "ranchu" in hw
+            or (brand.startswith("generic") and device.startswith("generic"))
+        )
+    except Exception:
+        return False
+
 import threading as _threading
-_t = _threading.Thread(target=_fix_proxy, daemon=True)
-_t.start()
-_t.join(3.0)  # 有界等待探测（P2④：首次识别前代理已就绪/已定性不可用）
+if _is_android_emulator():
+    _t = _threading.Thread(target=_fix_proxy, daemon=True)
+    _t.start()
+    _t.join(3.0)  # 有界等待探测（P2④：首次识别前代理已就绪/已定性不可用）
 
 # ========== Cookies (通过 Kotlin 桥接，主线程安全) ==========
 
@@ -65,7 +88,7 @@ def _get_cookies(domain):
     try:
         from com.min0777.universaldownloader import MyApp
         return MyApp.getCookiesSafe(domain)
-    except:
+    except Exception:
         return ""
 
 
@@ -1540,7 +1563,7 @@ def _cookies_file(domain):
                     name, _, value = item.partition('=')
                     f.write(f"{domain}\tFALSE\t/\tFALSE\t0\t{name.strip()}\t{value.strip()}\n")
         return path
-    except:
+    except Exception:
         return None
 
 
@@ -1660,7 +1683,7 @@ def is_image_url(url):
 def _safe_json(obj):
     try:
         return json.dumps(obj, ensure_ascii=False)
-    except:
+    except Exception:
         return json.dumps({"success": False, "error": "JSON 序列化失败"})
 
 
@@ -5309,12 +5332,12 @@ def _download_raw_images(img_urls, note_id, dl_dir, progress_callback):
             downloaded.append(filepath)
             if progress_callback:
                 try: progress_callback(int((i+1)*100/total), f"{i+1}/{total}")
-                except: pass
+                except Exception: pass
         if downloaded:
             tsize = sum(os.path.getsize(p) for p in downloaded)
             return _safe_json({"success": True, "filename": f"xhs_{note_id[:8]} ({len(downloaded)}张)",
                               "path": os.path.dirname(downloaded[0]), "size_mb": round(tsize/(1024*1024), 2)})
-    except:
+    except Exception:
         pass
     return _safe_json({"success": False, "error": "无法下载图片"})
 
@@ -5350,7 +5373,7 @@ def _download_xhs_images(detail, dl_dir, progress_callback):
             downloaded.append(filepath)
             if progress_callback:
                 try: progress_callback(int((i+1)*100/total), f"{i+1}/{total}")
-                except: pass
+                except Exception: pass
 
         if downloaded:
             total_size = sum(os.path.getsize(p) for p in downloaded)
@@ -5376,7 +5399,7 @@ def _resolve_shortlink(url):
             resp = req.get(url, headers=_xhs_headers(), cookies=_xhs_cookies(),
                           allow_redirects=True, timeout=10)
             return resp.url
-        except:
+        except Exception:
             pass
     return url
 

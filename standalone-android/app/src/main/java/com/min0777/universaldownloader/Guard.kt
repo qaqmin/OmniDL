@@ -86,7 +86,7 @@ class Guard(val poolName: String, private val opName: String = "识别") {
      * 超时返回 error JSON（带 timeout/stall 字段），future.cancel(true) 中断。
      */
     fun runWatchdog(stallS: Long, hardS: Long, pollS: Long, fn: (onHeartbeat: () -> Unit) -> String): String {
-        var future: java.util.concurrent.Future<String>? = null
+        var future: java.util.concurrent.Future<String>?
         try {
             rebuild()
             val lastBeat = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())

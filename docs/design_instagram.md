@@ -1,6 +1,6 @@
 # Instagram 平台接入架构设计（A 线：单账号 + yt-dlp 管线）
 
-> 项目：universal-downloader（OmniDL） · 仓库 `C:/Users/Min/universal-downloader`
+> 项目：universal-downloader（OmniDL） · 仓库 `qaqmin/OmniDL`
 > 范围：① Instagram 图片 + 视频原生下载（单帖 / Reels）② instagram.com WebView 登录入口
 > 形态基准：既有 YouTube 特化层（`_yt_download` + `_yt_cookie_header` + 四 when 表登录接线）
 > 本文件为**架构设计**，不含实现。

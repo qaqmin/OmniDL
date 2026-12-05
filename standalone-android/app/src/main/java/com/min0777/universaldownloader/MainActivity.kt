@@ -162,7 +162,7 @@ class MainActivity : AppCompatActivity() {
     private fun setupUI() {
         adapter = DownloadAdapter(historyItems) { item ->
             // 点击历史项：如果有路径则打开文件，否则重新分析
-            if (item.path != null && item.path.isNotEmpty()) {
+            if (item.path.isNotEmpty()) {
                 openFile(item.path)
             } else {
                 binding.etUrl.setText(item.url)
@@ -346,7 +346,6 @@ class MainActivity : AppCompatActivity() {
                 }
                 addLog("图片提取结果: success=${result.getBoolean("success")}, error=${result.optString("error", "")}")
                 if (result.getBoolean("success")) {
-                    val images = result.getJSONArray("images")
                     val total = result.getInt("total")
                     if (total > 0) {
                         binding.tvResultTitle.text = "找到 $total 张图片"

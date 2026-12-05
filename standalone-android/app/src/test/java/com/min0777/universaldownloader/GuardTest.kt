@@ -79,7 +79,7 @@ class GuardTest {
     @Test
     fun testWatchdogStall() {
         val g = Guard("test-wd-stall", opName = "下载")
-        val r = g.runWatchdog(stallS = 1, hardS = 60, pollS = 1) { _heartbeat ->
+        val r = g.runWatchdog(stallS = 1, hardS = 60, pollS = 1) { _ ->
             // 无心跳（模拟挂死：callAttr 无进度回调）
             Thread.sleep(5000)
             "{\"success\": true}"

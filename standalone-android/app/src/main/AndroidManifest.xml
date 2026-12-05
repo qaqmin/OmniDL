@@ -19,7 +19,7 @@
 
     <application
         android:name=".MyApp"
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="全能下载器"
         android:roundIcon="@mipmap/ic_launcher"
