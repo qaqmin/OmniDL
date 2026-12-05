@@ -21,7 +21,7 @@
             android:clickable="true"
             android:focusable="true"
             android:padding="8dp"
-            android:text="✓ Done"
+            android:text="@string/login_done"
             android:textColor="#4F6EF7"
             android:textSize="14sp"
             android:textStyle="bold" />
@@ -32,7 +32,7 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:gravity="center"
-            android:text="Signing in..."
+            android:text="@string/login_loading"
             android:textColor="#E1E4ED"
             android:textSize="15sp" />
 

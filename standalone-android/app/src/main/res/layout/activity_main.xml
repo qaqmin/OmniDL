@@ -19,7 +19,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="OmniDL"
+            android:text="@string/app_name"
             android:textColor="#4F6EF7"
             android:textSize="22sp"
             android:textStyle="bold" />
@@ -31,7 +31,7 @@
             android:background="@drawable/bg_button_small"
             android:paddingHorizontal="8dp"
             android:paddingVertical="3dp"
-            android:text="by qaqmin"
+            android:text="@string/author_by"
             android:textColor="#8A93B2"
             android:textSize="10sp"
             android:layout_marginEnd="8dp" />
@@ -52,7 +52,7 @@
             android:clickable="true"
             android:focusable="true"
             android:padding="8dp"
-            android:text="📋 Paste"
+            android:text="@string/btn_paste"
             android:textColor="@android:color/white"
             android:textSize="13sp" />
     </LinearLayout>
@@ -69,7 +69,7 @@
             android:layout_width="match_parent"
             android:layout_height="52dp"
             android:background="@drawable/bg_input"
-            android:hint="Paste video/image link..."
+            android:hint="@string/hint_paste_url"
             android:inputType="textUri"
             android:maxLines="1"
             android:paddingHorizontal="16dp"
@@ -90,7 +90,7 @@
                 android:layout_height="48dp"
                 android:layout_marginEnd="8dp"
                 android:layout_weight="1"
-                android:text="Detect"
+                android:text="@string/btn_detect"
                 android:textColor="@android:color/white" />
 
             <Button
@@ -101,7 +101,7 @@
                 android:layout_weight="1"
                 android:backgroundTint="#F59E0B"
                 android:enabled="false"
-                android:text="Download"
+                android:text="@string/btn_download"
                 android:textColor="@android:color/white" />
         </LinearLayout>
     </LinearLayout>
@@ -118,7 +118,7 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="Login:"
+            android:text="@string/label_login"
             android:textColor="#5A5E6E"
             android:textSize="11sp" />
 
@@ -132,7 +132,7 @@
             android:focusable="true"
             android:paddingHorizontal="10dp"
             android:paddingVertical="4dp"
-            android:text="Bilibili"
+            android:text="@string/platform_bilibili"
             android:textColor="#FB7299"
             android:textSize="11sp" />
 
@@ -146,7 +146,7 @@
             android:focusable="true"
             android:paddingHorizontal="10dp"
             android:paddingVertical="4dp"
-            android:text="XHS"
+            android:text="@string/platform_xhs"
             android:textColor="#FF2442"
             android:textSize="11sp" />
 
@@ -160,7 +160,7 @@
             android:focusable="true"
             android:paddingHorizontal="10dp"
             android:paddingVertical="4dp"
-            android:text="Douyin"
+            android:text="@string/platform_douyin"
             android:textColor="#69C9D0"
             android:textSize="11sp" />
 
@@ -174,7 +174,7 @@
             android:focusable="true"
             android:paddingHorizontal="10dp"
             android:paddingVertical="4dp"
-            android:text="Yuanbao"
+            android:text="@string/platform_yuanbao"
             android:textColor="#3C7BFF"
             android:textSize="11sp" />
 
@@ -246,7 +246,7 @@
             android:focusable="true"
             android:paddingHorizontal="10dp"
             android:paddingVertical="4dp"
-            android:text="Weibo"
+            android:text="@string/platform_weibo"
             android:textColor="#E6162D"
             android:textSize="11sp" />
     </LinearLayout>
@@ -334,7 +334,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="Download History"
+            android:text="@string/header_history"
             android:textColor="#E1E4ED"
             android:textSize="16sp"
             android:textStyle="bold" />
@@ -346,7 +346,7 @@
             android:clickable="true"
             android:focusable="true"
             android:padding="8dp"
-            android:text="Clear"
+            android:text="@string/btn_clear"
             android:textColor="#F87171"
             android:textSize="13sp" />
 
@@ -358,7 +358,7 @@
             android:focusable="true"
             android:padding="8dp"
             android:paddingStart="12dp"
-            android:text="⚙ About"
+            android:text="@string/btn_about"
             android:textColor="#8A93B2"
             android:textSize="13sp" />
     </LinearLayout>
@@ -370,7 +370,7 @@
         android:layout_height="0dp"
         android:layout_weight="1"
         android:gravity="center"
-        android:text="No downloads yet\nPaste a link to start~"
+        android:text="@string/empty_history"
         android:textAlignment="center"
         android:textColor="#5A5E6E"
         android:textSize="14sp" />
@@ -407,7 +407,7 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="Runtime Log"
+                android:text="@string/header_log"
                 android:textColor="#5A5E6E"
                 android:textSize="11sp" />
 
@@ -418,7 +418,7 @@
                 android:clickable="true"
                 android:focusable="true"
                 android:padding="4dp"
-                android:text="📋 Copy"
+                android:text="@string/btn_copy"
                 android:textColor="#4F6EF7"
                 android:textSize="11sp" />
 
@@ -430,7 +430,7 @@
                 android:focusable="true"
                 android:padding="4dp"
                 android:paddingStart="12dp"
-                android:text="Clear"
+                android:text="@string/btn_clear"
                 android:textColor="#F87171"
                 android:textSize="11sp" />
         </LinearLayout>
@@ -447,7 +447,7 @@
                 android:id="@+id/tvLog"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="Waiting for action..."
+                android:text="@string/log_waiting"
                 android:textColor="#6B7280"
                 android:textSize="11sp"
                 android:fontFamily="monospace"

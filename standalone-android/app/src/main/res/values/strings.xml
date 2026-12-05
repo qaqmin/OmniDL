@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- OmniDL - Copyright (C) 2026 qaqmin <https://github.com/qaqmin/OmniDL> -->
+<resources>
+    <string name="app_name">OmniDL</string>
+    <string name="author_by">by qaqmin</string>
+    <string name="btn_paste">📋 Paste</string>
+    <string name="hint_paste_url">Paste video/image link...</string>
+    <string name="btn_detect">Detect</string>
+    <string name="btn_download">Download</string>
+    <string name="label_login">Login:</string>
+    <string name="platform_bilibili">Bilibili</string>
+    <string name="platform_xhs">XHS</string>
+    <string name="platform_douyin">Douyin</string>
+    <string name="platform_yuanbao">Yuanbao</string>
+    <string name="platform_weibo">Weibo</string>
+    <string name="header_history">Download History</string>
+    <string name="btn_clear">Clear</string>
+    <string name="btn_about">⚙ About</string>
+    <string name="empty_history">No downloads yet\nPaste a link to start~</string>
+    <string name="header_log">Runtime Log</string>
+    <string name="btn_copy">📋 Copy</string>
+    <string name="log_waiting">Waiting for action...</string>
+    <string name="login_done">✓ Done</string>
+    <string name="login_loading">Signing in...</string>
+    <string name="about_subtitle">Paste any link · 1000+ sites · 100% local downloads</string>
+    <string name="about_author_label">Author</string>
+    <string name="notif_channel_name">Downloads</string>
+    <string name="notif_downloading">Downloading media…</string>
+</resources>

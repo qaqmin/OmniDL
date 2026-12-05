@@ -21,7 +21,7 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="6dp"
         android:gravity="center"
-        android:text="Paste any link · 1000+ sites · 100% local downloads"
+        android:text="@string/about_subtitle"
         android:textColor="#8A93B2"
         android:textSize="12sp" />
 
@@ -39,7 +39,7 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="16dp"
         android:gravity="center"
-        android:text="Author"
+        android:text="@string/about_author_label"
         android:textColor="#4A4E5E"
         android:textSize="10sp" />
 

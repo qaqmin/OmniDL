@@ -41,12 +41,14 @@
 
 ---
 
-## 🆕 最新リリース — `ai.1.0.44`
+## 🆕 最新リリース — `ai.1.0.45`
 
 - UI・ログ・ビルドドキュメントを英語化し、4言語 README（EN / 简体中文 / 日本語 / 한국어）を整備。
 - アプリ内「About」・アップデート確認先・ソースコード著作権情報を `qaqmin`（`https://github.com/qaqmin/OmniDL`）へ統一。
 - OmniDL 専用リリース署名鍵（`omnidl_qaqmin`）を導入し、以降のバージョンで上書きアップデートに対応。
 - 実機でのエミュレータプロキシ誤探测修正、`allowBackup="false"`、Kotlin コンパイル警告ゼロ化、GitHub Actions CI を追加。
+
+📋 [全バージョン履歴 (CHANGELOG.md)](CHANGELOG.md)
 
 ## 🛠️ ビルド方法
 

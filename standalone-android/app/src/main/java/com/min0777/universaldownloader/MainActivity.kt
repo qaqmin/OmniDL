@@ -443,11 +443,12 @@ class MainActivity : AppCompatActivity() {
 
         addLog("---")
         addLog("Starting download: $url")
+        DownloadService.start(this, url)
 
         lifecycleScope.launch {
             try {
                 val detect = withContext(Dispatchers.IO) { PythonBridge.detectPlatform(url) }
-                addLog("下载类型: is_image=${detect.optBoolean("is_image")}")
+                addLog("Download type: is_image=${detect.optBoolean("is_image")}")
 
                 val result = withContext(Dispatchers.IO) {
                     if (detect.optBoolean("is_image", false))
@@ -455,6 +456,7 @@ class MainActivity : AppCompatActivity() {
                         PythonBridge.downloadImage(url) { pct, speed ->
                             runOnUiThread {
                                 binding.tvProgress.text = if (speed.startsWith("saved ")) speed.removePrefix("saved ").let { "Saved: $it" } else "$pct%"
+                                DownloadService.updateProgress(this@MainActivity, url, pct, speed)
                             }
                         }
                     else
@@ -463,6 +465,7 @@ class MainActivity : AppCompatActivity() {
                                 binding.progressBar.progress = pct
                                 binding.tvProgress.text = "$pct%"
                                 binding.tvSpeed.text = speed
+                                DownloadService.updateProgress(this@MainActivity, url, pct, speed)
                             }
                         }
                 }
@@ -558,23 +561,24 @@ class MainActivity : AppCompatActivity() {
 
                     lastFilePath = savedPath
                     lastDownloadUrl = url
-                    addLog("✓ 下载完成: $filename (${String.format("%.1f", sizeMb)} MB, ${tempFiles.size}个文件)")
+                    addLog("✓ Download complete: $filename (${String.format("%.1f", sizeMb)} MB, ${tempFiles.size} files)")
                     addLog("   Saved to: $savedPath")
                     binding.tvResultTitle.text = "✅ $filename"
-                    binding.tvResultPlatform.text = "${String.format("%.1f", sizeMb)} MB | 已保存"
+                    binding.tvResultPlatform.text = "${String.format("%.1f", sizeMb)} MB | Saved"
                     binding.layoutResult.visibility = View.VISIBLE
                     binding.btnDownload.isEnabled = true
                     binding.btnDownload.text = "📂 Open File"
                     addHistory(url, filename, savedPath, sizeMb)
                 } else {
-                    addLog("✗ 下载失败: ${result.optString("error")}")
-                    Toast.makeText(this@MainActivity, "失败: ${result.optString("error")}", Toast.LENGTH_LONG).show()
+                    addLog("✗ Download failed: ${result.optString("error")}")
+                    Toast.makeText(this@MainActivity, "Failed: ${result.optString("error")}", Toast.LENGTH_LONG).show()
                 }
             } catch (e: Exception) {
                 hideProgress()
                 addLog("✗ Download error: ${e.message}")
                 Toast.makeText(this@MainActivity, "Error: ${e.message}", Toast.LENGTH_LONG).show()
             } finally {
+                DownloadService.stop(this@MainActivity)
                 isDownloading = false
                 binding.btnDownload.isEnabled = true
                 binding.btnDownload.text = "Download"

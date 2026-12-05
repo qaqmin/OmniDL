@@ -41,12 +41,14 @@
 
 ---
 
-## 🆕 최신 릴리스 — `ai.1.0.44`
+## 🆕 최신 릴리스 — `ai.1.0.45`
 
 - 앱 UI·로그·빌드 문서를 영문화하고 4개 국어 README(EN / 简体中文 / 日本語 / 한국어)를 정리했습니다.
 - 앱 내 About, 업데이트 확인 채널 및 코드 수준 저작권 표기를 `qaqmin`(`https://github.com/qaqmin/OmniDL`)으로 통합했습니다.
 - OmniDL 전용 릴리스 서명 키(`omnidl_qaqmin`)를 적용하여 향후 버전에서 덮어쓰기 업데이트를 지원합니다.
 - 실기기 에뮬레이터 프록시 탐색 차단, `allowBackup="false"`, Kotlin 컴파일 경고 0건 달성 및 GitHub Actions CI를 추가했습니다.
+
+📋 [전체 버전 기록 (CHANGELOG.md)](CHANGELOG.md)
 
 ## 🛠️ 빌드 방법
 
