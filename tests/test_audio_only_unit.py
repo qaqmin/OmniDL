@@ -21,6 +21,8 @@ def test_download_video_audio_only_signature():
     sig = inspect.signature(downloader.download_video)
     assert "audio_only" in sig.parameters
     assert sig.parameters["audio_only"].default is False
+    assert "max_height" in sig.parameters
+    assert sig.parameters["max_height"].default == 0
     assert callable(download_audio_only)
 
 

@@ -28,4 +28,12 @@
     <string name="notif_downloading">Downloading media…</string>
     <string name="opt_audio_only">Audio Only (M4A)</string>
     <string name="queue_status">Queue: %1$d</string>
+    <string name="share_quick_label">OmniDL (Quick Download)</string>
+    <string name="label_quality">Quality:</string>
+    <string-array name="quality_options">
+        <item>Best (Auto)</item>
+        <item>1080p Max</item>
+        <item>720p Max</item>
+        <item>480p Max</item>
+    </string-array>
 </resources>

@@ -71,6 +71,19 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <!-- One-tap Quick Share target (auto-queues download) -->
+        <activity
+            android:name=".QuickShareActivity"
+            android:exported="true"
+            android:label="@string/share_quick_label"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+
         <!-- Foreground download service -->
         <service
             android:name=".DownloadService"

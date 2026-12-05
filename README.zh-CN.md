@@ -60,7 +60,7 @@
 
 ---
 
-## 🆕 最新版本 — `ai.1.0.47`
+## 🆕 最新版本 — `ai.1.0.48`
 
 - **全面英文化与四语文档**：应用界面、日志、构建文档全面英文化，同步上线四语 README（EN / 简体中文 / 日本語 / 한국어）。
 - **出处标识与更新通道升级**：应用内关于页、检查更新通道与代码级防盗标记全面切换至 `qaqmin`（`https://github.com/qaqmin/OmniDL`）。
@@ -142,7 +142,8 @@
 | ai.1.0.44 | 🌍 **英文化与四语文档** — 英文界面与文档、四国语言 README（EN / 简体中文 / 日本語 / 한국어）、代码级 `qaqmin` 出处标识与加密 `SignatureMark`、独立 `omnidl_qaqmin` 签名发布线、真机屏蔽模拟器代理探测、`allowBackup="false"`、0 Kotlin 告警、GitHub Actions CI |
 | ai.1.0.45 | 🚀 **前台下载服务、原生中英自适应与分 ABI 瘦身包** — 新增 `DownloadService` 前台通知栏实时进度（防止切后台被杀）、Android 原生 `values/` + `values-zh/` 随系统语言自动切换、Gradle 分 ABI 拆包（`arm64-v8a` 精简包 + `universal` 通用包）、完整恢复版本迭代记录与 `CHANGELOG.md` |
 | ai.1.0.46 | 🎵 **多任务下载队列、仅音频模式与模块化起步** — 新增 FIFO 多任务排队下载（下载时可继续识别并加入队列）、一键 **仅下载音频 (M4A)** 开关，并建立 `omnidl/` 模块化 Python 包（`provenance.py`、`audio.py`） |
-| **ai.1.0.47** | 🔄 **Codeberg 镜像、三通道更新检查与 Python 模块化拆分** — 上线官方 Codeberg 镜像（`codeberg.org/min09577/OmniDL`）并接入 `AboutBox` 三通道更新回退，将 `omnidl/runtime.py` 与 `omnidl/platforms/weixin.py` 从 `downloader.py` 拆出独立维护，新增 `AboutBoxTest` 单测 |
+| ai.1.0.47 | 🔄 **Codeberg 镜像、三通道更新检查与 Python 模块化拆分** — 上线官方 Codeberg 镜像（`codeberg.org/min09577/OmniDL`）并接入 `AboutBox` 三通道更新回退，将 `omnidl/runtime.py` 与 `omnidl/platforms/weixin.py` 从 `downloader.py` 拆出独立维护，新增 `AboutBoxTest` 单测 |
+| **ai.1.0.48** | ⚡ **一键分享直下与画质上限选择器** — 新增透明分享入口 `QuickShareActivity`（系统分享 → `OmniDL（一键直下）` 自动入队下载）以及画质上限下拉选择（最高画质 / 1080p / 720p / 480p） |
 
 [⬇️ 最新 Release](https://github.com/qaqmin/OmniDL/releases/latest) — **APK 下载点这里 / Download APK here**
 

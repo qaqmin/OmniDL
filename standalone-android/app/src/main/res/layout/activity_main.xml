@@ -121,6 +121,14 @@
                 android:textColor="#9AA3BC"
                 android:textSize="12sp" />
 
+            <Spinner
+                android:id="@+id/spQuality"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:layout_marginStart="8dp"
+                android:entries="@array/quality_options"
+                android:spinnerMode="dropdown" />
+
             <View
                 android:layout_width="0dp"
                 android:layout_height="1dp"

@@ -28,4 +28,12 @@
     <string name="notif_downloading">正在下载媒体…</string>
     <string name="opt_audio_only">仅下载音频 (M4A)</string>
     <string name="queue_status">排队中: %1$d</string>
+    <string name="share_quick_label">OmniDL（一键直下）</string>
+    <string name="label_quality">画质:</string>
+    <string-array name="quality_options">
+        <item>最高画质 (自动)</item>
+        <item>1080p 上限</item>
+        <item>720p 上限</item>
+        <item>480p 上限</item>
+    </string-array>
 </resources>

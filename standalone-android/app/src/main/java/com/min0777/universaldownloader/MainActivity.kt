@@ -36,6 +36,7 @@ import java.util.*
 class MainActivity : AppCompatActivity() {
 
     companion object {
+        const val EXTRA_AUTO_DOWNLOAD = "omnidl_auto_download"
         /** 前台 Activity 引用：DouyinWebViewResolver 等需要挂载隐藏 WebView 的组件用 */
         @JvmStatic
         var foregroundActivity: MainActivity? = null
@@ -45,7 +46,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var adapter: DownloadAdapter
     private val historyItems = mutableListOf<HistoryItem>()
     private var isDownloading = false
-    private data class QueuedDownload(val url: String, val audioOnly: Boolean)
+    private data class QueuedDownload(val url: String, val audioOnly: Boolean, val maxHeight: Int)
     private val downloadQueue = ArrayDeque<QueuedDownload>()
     private var isAnalyzing = false  // P3: analyzeUrl 去重（连点不把 N 个任务串进单线程池各 25s）
     private val logLines = mutableListOf<String>()
@@ -215,7 +216,12 @@ class MainActivity : AppCompatActivity() {
                 val text = clip.getItemAt(0).text?.toString() ?: ""
                 val url = extractUrl(text)
                 binding.etUrl.setText(url)
-                analyzeUrl(url)
+                if (intent.getBooleanExtra(EXTRA_AUTO_DOWNLOAD, false)) {
+                    addLog("Quick Share auto-download: $url")
+                    startDownload(url)
+                } else {
+                    analyzeUrl(url)
+                }
             }
         }
 
@@ -431,10 +437,18 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun startDownload(url: String, audioOnlyOverride: Boolean? = null) {
+    private fun selectedMaxHeight(): Int = when (binding.spQuality.selectedItemPosition) {
+        1 -> 1080
+        2 -> 720
+        3 -> 480
+        else -> 0
+    }
+
+    private fun startDownload(url: String, audioOnlyOverride: Boolean? = null, maxHeightOverride: Int? = null) {
         val audioOnly = audioOnlyOverride ?: binding.cbAudioOnly.isChecked
+        val maxHeight = maxHeightOverride ?: selectedMaxHeight()
         if (isDownloading) {
-            downloadQueue.addLast(QueuedDownload(url, audioOnly))
+            downloadQueue.addLast(QueuedDownload(url, audioOnly, maxHeight))
             updateQueueBadge()
             addLog("Queued (#${downloadQueue.size}): $url" + if (audioOnly) " [Audio Only]" else "")
             Toast.makeText(this, "Added to queue (#${downloadQueue.size})", Toast.LENGTH_SHORT).show()
@@ -471,7 +485,7 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                     else
-                        PythonBridge.downloadVideo(url, audioOnly = audioOnly) { pct, speed ->
+                        PythonBridge.downloadVideo(url, audioOnly = audioOnly, maxHeight = maxHeight) { pct, speed ->
                             runOnUiThread {
                                 binding.progressBar.progress = pct
                                 binding.tvProgress.text = "$pct%"
@@ -594,7 +608,7 @@ class MainActivity : AppCompatActivity() {
                 updateQueueBadge()
                 if (next != null) {
                     addLog("Starting next queued task: ${next.url}")
-                    startDownload(next.url, audioOnlyOverride = next.audioOnly)
+                    startDownload(next.url, audioOnlyOverride = next.audioOnly, maxHeightOverride = next.maxHeight)
                 } else {
                     DownloadService.stop(this@MainActivity)
                     binding.btnDownload.isEnabled = true

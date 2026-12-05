@@ -4562,7 +4562,7 @@ def _two_pass_streams(url, dl_dir, v_format, a_format, base_opts, progress_callb
     })
 
 
-def download_video(url, progress_callback=None, audio_only=False):
+def download_video(url, progress_callback=None, audio_only=False, max_height=0):
     if audio_only:
         url_norm = normalize_url(_dy_pre(url))
         dom = _get_domain(url_norm)
@@ -4604,6 +4604,12 @@ def download_video(url, progress_callback=None, audio_only=False):
             "progress_hooks": [_make_progress_hook(progress_callback)] if progress_callback else [],
             "max_filesize": 500 * 1024 * 1024,
         })
+        try:
+            mh = int(max_height or 0)
+        except Exception:
+            mh = 0
+        if mh > 0:
+            opts["format_sort"] = [f"res:{mh}"]
 
         has_ff = _has_ffmpeg()
         if has_ff:
