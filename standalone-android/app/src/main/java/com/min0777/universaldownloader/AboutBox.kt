@@ -14,16 +14,21 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * About dialog and in-app GitHub Release update checker.
+ * About dialog and 3-channel resilient update checker (GitHub + Codeberg mirror).
  * Official Repository: https://github.com/qaqmin/OmniDL
- * Latest Release: https://github.com/qaqmin/OmniDL/releases/latest
+ * Codeberg Mirror: https://codeberg.org/min09577/OmniDL
  */
 object AboutBox {
 
     const val REPO_URL = "https://github.com/qaqmin/OmniDL"
     const val LATEST_URL = "$REPO_URL/releases/latest"
     const val API_URL = "https://api.github.com/repos/qaqmin/OmniDL/releases/latest"
+    const val MIRROR_URL = "https://codeberg.org/min09577/OmniDL"
+    const val MIRROR_LATEST_URL = "$MIRROR_URL/releases/latest"
+    const val MIRROR_API_URL = "https://codeberg.org/api/v1/repos/min09577/OmniDL/releases/latest"
     const val AUTHOR = "qaqmin"
+
+    data class UpdateCheckResult(val tag: String, val downloadUrl: String, val source: String)
 
     /** Startup / About dialog */
     fun show(activity: MainActivity, isStartup: Boolean) {
@@ -49,7 +54,7 @@ object AboutBox {
         } catch (_: Exception) { }
     }
 
-    /** Check for updates by comparing the latest GitHub release tag against local versionName */
+    /** Check for updates across GitHub and Codeberg mirror */
     fun checkUpdate(activity: MainActivity) {
         val local = try {
             activity.packageManager.getPackageInfo(activity.packageName, 0).versionName ?: ""
@@ -61,16 +66,16 @@ object AboutBox {
                 if (latest == null) {
                     android.widget.Toast.makeText(
                         activity,
-                        "Unable to reach GitHub (check network and try again)",
+                        "Unable to reach GitHub or Codeberg (check network and try again)",
                         android.widget.Toast.LENGTH_LONG
                     ).show()
                     return@runOnUiThread
                 }
-                if (isNewer(latest, local)) {
+                if (isNewer(latest.tag, local)) {
                     AlertDialog.Builder(activity)
-                        .setTitle("New Version Available: $latest")
-                        .setMessage("Current version: $local\n\nOpen the GitHub Release page to download?")
-                        .setPositiveButton("Download") { _, _ -> open(activity, LATEST_URL) }
+                        .setTitle("New Version Available: ${latest.tag}")
+                        .setMessage("Current version: $local\nSource: ${latest.source}\n\nOpen the release page to download?")
+                        .setPositiveButton("Download") { _, _ -> open(activity, latest.downloadUrl) }
                         .setNegativeButton("Later", null)
                         .show()
                 } else {
@@ -85,43 +90,52 @@ object AboutBox {
     }
 
     /**
-     * Fetch the latest release tag with dual-channel fallback:
+     * Fetch the latest release tag with 3-channel fallback:
      *   1. GitHub REST API (api.github.com)
-     *   2. github.com releases/latest 302 redirect (extract tag from final URL)
-     * Returns null if both fail.
+     *   2. GitHub releases/latest 302 redirect
+     *   3. Codeberg mirror REST API (codeberg.org/min09577/OmniDL)
      */
-    private fun fetchLatest(): String? {
-        // Channel 1: REST API
+    private fun fetchLatest(): UpdateCheckResult? {
+        // Channel 1: GitHub REST API
         try {
             val conn = URL(API_URL).openConnection() as HttpURLConnection
             conn.connectTimeout = 8000
             conn.readTimeout = 8000
-            conn.setRequestProperty("User-Agent", "OmniDL-App (https://github.com/qaqmin/OmniDL)")
-            val code = conn.responseCode
-            android.util.Log.d(TAG, "api.github.com -> $code")
-            if (code == 200) {
-                val json = JSONObject(conn.inputStream.bufferedReader().readText())
-                val tag = json.optString("tag_name", "")
-                if (tag.isNotEmpty()) return tag
+            conn.setRequestProperty("User-Agent", "OmniDL-App ($REPO_URL)")
+            if (conn.responseCode == 200) {
+                val tag = JSONObject(conn.inputStream.bufferedReader().readText()).optString("tag_name", "")
+                if (tag.isNotEmpty()) return UpdateCheckResult(tag, LATEST_URL, "GitHub")
             }
         } catch (e: Exception) {
-            android.util.Log.d(TAG, "api channel failed: ${e.message}")
+            android.util.Log.d(TAG, "GitHub API failed: ${e.message}")
         }
-        // Channel 2: releases/latest redirect
+        // Channel 2: GitHub web redirect
         try {
             val conn = URL(LATEST_URL).openConnection() as HttpURLConnection
             conn.connectTimeout = 8000
             conn.readTimeout = 8000
             conn.instanceFollowRedirects = true
             conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14)")
-            val code = conn.responseCode
-            val finalUrl = conn.url.toString()
-            android.util.Log.d(TAG, "github.com -> $code, final=$finalUrl")
-            if (code in 200..399) {
-                Regex("releases/tag/([^/?#]+)").find(finalUrl)?.groupValues?.get(1)?.let { return it }
+            if (conn.responseCode in 200..399) {
+                Regex("releases/tag/([^/?#]+)").find(conn.url.toString())?.groupValues?.get(1)?.let {
+                    return UpdateCheckResult(it, LATEST_URL, "GitHub")
+                }
             }
         } catch (e: Exception) {
-            android.util.Log.d(TAG, "web channel failed: ${e.message}")
+            android.util.Log.d(TAG, "GitHub redirect failed: ${e.message}")
+        }
+        // Channel 3: Codeberg mirror API
+        try {
+            val conn = URL(MIRROR_API_URL).openConnection() as HttpURLConnection
+            conn.connectTimeout = 8000
+            conn.readTimeout = 8000
+            conn.setRequestProperty("User-Agent", "OmniDL-App ($REPO_URL)")
+            if (conn.responseCode == 200) {
+                val tag = JSONObject(conn.inputStream.bufferedReader().readText()).optString("tag_name", "")
+                if (tag.isNotEmpty()) return UpdateCheckResult(tag, MIRROR_LATEST_URL, "Codeberg Mirror")
+            }
+        } catch (e: Exception) {
+            android.util.Log.d(TAG, "Codeberg mirror failed: ${e.message}")
         }
         return null
     }
