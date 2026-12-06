@@ -36,4 +36,5 @@
         <item>720p Max</item>
         <item>480p Max</item>
     </string-array>
+    <string name="btn_proxy">🌐 Proxy</string>
 </resources>

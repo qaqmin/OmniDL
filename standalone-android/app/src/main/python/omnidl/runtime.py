@@ -71,3 +71,20 @@ def init_runtime():
         t = threading.Thread(target=fix_proxy, daemon=True)
         t.start()
         t.join(3.0)
+
+
+def set_custom_proxy(proxy_url):
+    """Apply or clear a user-configured HTTP/SOCKS5 proxy at runtime."""
+    p = (proxy_url or "").strip()
+    if p:
+        if "://" not in p:
+            p = "http://" + p
+        os.environ["http_proxy"] = p
+        os.environ["https_proxy"] = p
+        os.environ["HTTP_PROXY"] = p
+        os.environ["HTTPS_PROXY"] = p
+        os.environ["ALL_PROXY"] = p
+        return p
+    for k in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        os.environ.pop(k, None)
+    return ""

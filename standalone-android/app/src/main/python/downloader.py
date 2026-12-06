@@ -5386,3 +5386,5 @@ def douyin_candidates(text):
         return "[]"
 
 from omnidl.updater import get_ytdlp_info, update_ytdlp, reset_ytdlp  # noqa: F401
+
+from omnidl.runtime import set_custom_proxy  # noqa: F401

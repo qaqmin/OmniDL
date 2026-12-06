@@ -36,4 +36,5 @@
         <item>720p 上限</item>
         <item>480p 上限</item>
     </string-array>
+    <string name="btn_proxy">🌐 代理</string>
 </resources>

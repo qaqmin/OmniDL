@@ -97,6 +97,7 @@ class MainActivity : AppCompatActivity() {
         }
         // ⚙ 关于入口（设置式）：仓库地址 / 检查更新 / 作者信息
         binding.btnSettings.setOnClickListener { AboutBox.show(this, isStartup = false) }
+        binding.btnProxy.setOnClickListener { showProxyDialog() }
         addLog("=== OmniDL ${binding.tvVersion.text} (qaqmin/OmniDL) started ===")
         handleSharedIntent()
         // 开屏弹窗：展示仓库地址与作者，带「去 GitHub」「检查更新」入口
@@ -197,9 +198,16 @@ class MainActivity : AppCompatActivity() {
             }
             val raw = binding.etUrl.text.toString().trim()
             if (raw.isNotEmpty()) {
-                val url = extractUrl(raw)
-                binding.etUrl.setText(url)
-                startDownload(url)
+                val urls = extractAllUrls(raw)
+                if (urls.size > 1) {
+                    addLog("Batch queued ${urls.size} URLs")
+                    Toast.makeText(this, "Queued ${urls.size} links", Toast.LENGTH_SHORT).show()
+                    urls.forEach { u -> startDownload(u) }
+                } else {
+                    val url = urls.firstOrNull() ?: extractUrl(raw)
+                    binding.etUrl.setText(url)
+                    startDownload(url)
+                }
             }
         }
 
@@ -811,5 +819,61 @@ class MainActivity : AppCompatActivity() {
             addLog("✓ Cleared temporary cache ($mb MB freed)")
             Toast.makeText(this@MainActivity, "Cache cleared ($mb MB freed)", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    /** Extract all unique URLs from multi-line batch input (one per line or inline links). */
+    private fun extractAllUrls(text: String): List<String> {
+        val out = LinkedHashSet<String>()
+        for (line in text.lines()) {
+            val t = line.trim()
+            if (t.isEmpty()) continue
+            val matches = Regex("""https?://[^\s\u4e00-\u9fff<>"'\]）)]+""").findAll(t).map { it.value }.toList()
+            if (matches.isNotEmpty()) {
+                matches.forEach { out.add(it) }
+            } else {
+                out.add(t)
+            }
+        }
+        return out.toList()
+    }
+
+    /** Optional HTTP / SOCKS5 proxy configuration dialog (persisted locally). */
+    private fun showProxyDialog() {
+        val prefs = getSharedPreferences("omnidl_prefs", MODE_PRIVATE)
+        val cur = prefs.getString("custom_proxy", "") ?: ""
+        val input = android.widget.EditText(this).apply {
+            hint = "http://127.0.0.1:7890 or socks5://127.0.0.1:1080"
+            setText(cur)
+            setSingleLine(true)
+            setPadding(48, 32, 48, 32)
+        }
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("Custom Proxy (HTTP / SOCKS5)")
+            .setMessage("Leave empty for direct connection.")
+            .setView(input)
+            .setPositiveButton("Save") { _, _ ->
+                val v = input.text.toString().trim()
+                prefs.edit().putString("custom_proxy", v).apply()
+                lifecycleScope.launch(Dispatchers.IO) {
+                    val applied = PythonBridge.applyProxy(v)
+                    withContext(Dispatchers.Main) {
+                        val msg = if (applied.isNotEmpty()) "Proxy enabled: $applied" else "Proxy disabled (Direct)"
+                        addLog("🌐 $msg")
+                        Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            .setNeutralButton("Clear") { _, _ ->
+                prefs.edit().remove("custom_proxy").apply()
+                lifecycleScope.launch(Dispatchers.IO) {
+                    PythonBridge.applyProxy("")
+                    withContext(Dispatchers.Main) {
+                        addLog("🌐 Proxy cleared (Direct)")
+                        Toast.makeText(this@MainActivity, "Proxy cleared (Direct)", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 }

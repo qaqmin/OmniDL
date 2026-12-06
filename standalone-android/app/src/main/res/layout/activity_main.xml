@@ -70,8 +70,8 @@
             android:layout_height="52dp"
             android:background="@drawable/bg_input"
             android:hint="@string/hint_paste_url"
-            android:inputType="textUri"
-            android:maxLines="1"
+            android:inputType="textMultiLine|textUri"
+            android:maxLines="3"
             android:paddingHorizontal="16dp"
             android:textColor="#E1E4ED"
             android:textColorHint="#5A5E6E"
@@ -387,6 +387,17 @@
             android:padding="8dp"
             android:text="@string/btn_clear"
             android:textColor="#F87171"
+            android:textSize="13sp" />
+
+        <TextView
+            android:id="@+id/btnProxy"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:clickable="true"
+            android:focusable="true"
+            android:padding="8dp"
+            android:text="@string/btn_proxy"
+            android:textColor="#8A93B2"
             android:textSize="13sp" />
 
         <TextView

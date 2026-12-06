@@ -35,6 +35,11 @@ object PythonBridge {
                 Python.start(AndroidPlatform(context))
             }
             initialized = true
+            val savedProxy = context.getSharedPreferences("omnidl_prefs", Context.MODE_PRIVATE)
+                .getString("custom_proxy", "") ?: ""
+            if (savedProxy.isNotBlank()) {
+                try { getModule().callAttr("set_custom_proxy", savedProxy) } catch (_: Exception) { }
+            }
         }
     }
 
@@ -215,5 +220,12 @@ object PythonBridge {
     fun detectPlatform(url: String): JSONObject {
         init(MyApp.instance)
         return JSONObject(detectGuard.run(ANALYZE_TIMEOUT_S) { getModule().callAttr("detect_platform", url).toString() })
+    }
+
+    fun applyProxy(proxyUrl: String): String {
+        init(MyApp.instance)
+        return try {
+            getModule().callAttr("set_custom_proxy", proxyUrl).toString()
+        } catch (_: Exception) { "" }
     }
 }
