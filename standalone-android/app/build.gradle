@@ -40,8 +40,8 @@ android {
         applicationId 'com.min0777.universaldownloader'
         minSdk 26
         targetSdk 34
-        versionCode 64
-        versionName '2.0.0'
+        versionCode 65
+        versionName '2.1.0'
 
         buildConfigField "String", "AUTHOR", '"qaqmin"'
         buildConfigField "String", "REPO_URL", '"https://github.com/qaqmin/OmniDL"'

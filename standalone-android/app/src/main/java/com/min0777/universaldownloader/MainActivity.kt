@@ -48,7 +48,8 @@ class MainActivity : AppCompatActivity() {
     private var isDownloading = false
     private data class QueuedDownload(val url: String, val audioOnly: Boolean, val maxHeight: Int)
     private val downloadQueue = ArrayDeque<QueuedDownload>()
-    private var isAnalyzing = false  // P3: analyzeUrl 去重（连点不把 N 个任务串进单线程池各 25s）
+    private var isAnalyzing = false
+    private var lastPromptedClip: String? = null  // P3: analyzeUrl 去重（连点不把 N 个任务串进单线程池各 25s）
     private val logLines = mutableListOf<String>()
     private var lastFilePath: String? = null
     private var lastDownloadUrl: String? = null
@@ -757,5 +758,58 @@ class MainActivity : AppCompatActivity() {
             adapter.notifyDataSetChanged()
             binding.tvEmptyHistory.visibility = if (historyItems.isEmpty()) View.VISIBLE else View.GONE
         } catch (_: Exception) {}
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) checkClipboardForLink()
+    }
+
+    private fun checkClipboardForLink() {
+        try {
+            val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+            val clip = cm.primaryClip ?: return
+            if (clip.itemCount == 0) return
+            val raw = clip.getItemAt(0).text?.toString()?.trim() ?: return
+            if (raw.isEmpty() || raw == lastPromptedClip) return
+            if (!raw.contains("http://") && !raw.contains("https://")) return
+            val url = extractUrl(raw)
+            if (url == binding.etUrl.text?.toString()?.trim()) return
+            lastPromptedClip = raw
+            com.google.android.material.snackbar.Snackbar
+                .make(binding.root, "Link detected in clipboard", com.google.android.material.snackbar.Snackbar.LENGTH_LONG)
+                .setAction("Download") {
+                    binding.etUrl.setText(url)
+                    startDownload(url)
+                }
+                .show()
+        } catch (_: Exception) { }
+    }
+
+    /** Safely remove leftover temporary download & merge cache files without touching saved gallery media. */
+    fun clearAppCache() {
+        lifecycleScope.launch {
+            val freedBytes = withContext(Dispatchers.IO) {
+                var freed = 0L
+                val targets = listOfNotNull(
+                    cacheDir,
+                    File(filesDir, "downloads"),
+                    getExternalFilesDir(null)?.let { File(it, "downloads") }
+                )
+                for (dir in targets) {
+                    if (!dir.exists()) continue
+                    dir.walkBottomUp().forEach { f ->
+                        if (f != dir && f.isFile && !f.name.endsWith(".json") && !f.name.contains("cookie", ignoreCase = true)) {
+                            val len = f.length()
+                            if (f.delete()) freed += len
+                        }
+                    }
+                }
+                freed
+            }
+            val mb = String.format("%.1f", freedBytes / (1024.0 * 1024.0))
+            addLog("✓ Cleared temporary cache ($mb MB freed)")
+            Toast.makeText(this@MainActivity, "Cache cleared ($mb MB freed)", Toast.LENGTH_SHORT).show()
+        }
     }
 }

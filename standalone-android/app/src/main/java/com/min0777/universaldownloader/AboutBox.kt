@@ -43,7 +43,7 @@ object AboutBox {
             .setView(view)
             .setPositiveButton("GitHub ⭐") { _, _ -> open(activity, REPO_URL) }
             .setNeutralButton("Check Updates") { _, _ -> checkUpdate(activity) }
-            .setNegativeButton("Close", null)
+            .setNegativeButton("Clear Cache") { _, _ -> activity.clearAppCache() }
             .show()
     }
 
