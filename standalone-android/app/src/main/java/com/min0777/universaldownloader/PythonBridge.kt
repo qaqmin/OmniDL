@@ -27,10 +27,32 @@ object PythonBridge {
 
     fun init(context: Context) {
         if (!initialized) {
+            try {
+                val overrideDir = java.io.File(context.filesDir, "ytdlp_override").absolutePath
+                android.system.Os.setenv("OMNIDL_YTDLP_DIR", overrideDir, true)
+            } catch (_: Exception) { }
             if (!Python.isStarted()) {
                 Python.start(AndroidPlatform(context))
             }
             initialized = true
+        }
+    }
+
+    fun getYtdlpInfo(): JSONObject {
+        init(MyApp.instance)
+        return try {
+            JSONObject(getModule().callAttr("get_ytdlp_info").toString())
+        } catch (e: Exception) {
+            JSONObject().put("success", false).put("version", "unknown").put("error", e.message ?: "")
+        }
+    }
+
+    fun updateYtdlp(): JSONObject {
+        init(MyApp.instance)
+        return try {
+            JSONObject(getModule().callAttr("update_ytdlp").toString())
+        } catch (e: Exception) {
+            JSONObject().put("success", false).put("error", e.message ?: "Update failed")
         }
     }
 

@@ -66,7 +66,7 @@
 
 **OmniDL** (`https://github.com/qaqmin/OmniDL`) is a **100% local** Android media downloader built with Kotlin + Chaquopy (embedded Python 3.12) + `yt-dlp` + FFmpegKit. Every link is parsed, downloaded, and muxed directly on your device without passing through any third-party server.
 
-## 🆕 Latest Release — `v2.1.0`
+## 🆕 Latest Release — `v2.2.0`
 
 - **English Localization & 4-Language Docs**: Full English UI, logs, and build docs; 4-language README suite (`EN / 简体中文 / 日本語 / 한국어`).
 - **Authorship & Update Channel**: Updated in-app About dialog, update checker, and embedded provenance to `qaqmin` (`https://github.com/qaqmin/OmniDL`).
@@ -155,7 +155,8 @@
 | Version | Highlights |
 |---|---|
 | v2.0.0 | 🚀 **2.0 Architecture Overhaul** — Clean SemVer (`v2.0.0`), dedicated `omnidl_qaqmin` release key, native EN/ZH auto-i18n + 4-language READMEs, `qaqmin` provenance (`SignatureMark`, `BuildConfig`, Manifest), foreground `DownloadService`, FIFO multi-task queue, `QuickShareActivity` one-tap auto-download, Audio-Only (M4A) + Quality Cap selector, 47 MB `arm64-v8a` slim builds, Codeberg mirror + 3-channel update check, modular `omnidl/` Python core, 0 Kotlin warnings & GitHub Actions CI |
-| **v2.1.0** | 🧹 **Smart Clipboard Prompt, Cache Cleanup, Twitter Module & Auto-Release CI** — Added non-intrusive clipboard link Snackbar on app resume, one-tap temporary cache cleanup in About dialog, extracted `omnidl/platforms/twitter.py`, archived legacy Flask/Capacitor prototypes to `legacy/`, and added tag-triggered `.github/workflows/release.yml` |
+| v2.1.0 | 🧹 **Smart Clipboard Prompt, Cache Cleanup, Twitter Module & Auto-Release CI** — Added non-intrusive clipboard link Snackbar on app resume, one-tap temporary cache cleanup in About dialog, extracted `omnidl/platforms/twitter.py`, archived legacy Flask/Capacitor prototypes to `legacy/`, and added tag-triggered `.github/workflows/release.yml` |
+| **v2.2.0** | 🔥 **In-App `yt-dlp` Hot-Updater** — Added one-tap **Update yt-dlp** in the About dialog (`omnidl/updater.py`) that downloads the latest pure-Python wheel from PyPI, verifies its SHA-256 digest, and atomically hot-reloads `yt-dlp` without reinstalling the APK |
 
 ---
 

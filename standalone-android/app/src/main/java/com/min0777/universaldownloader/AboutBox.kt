@@ -41,8 +41,8 @@ object AboutBox {
 
         AlertDialog.Builder(activity)
             .setView(view)
-            .setPositiveButton("GitHub ⭐") { _, _ -> open(activity, REPO_URL) }
-            .setNeutralButton("Check Updates") { _, _ -> checkUpdate(activity) }
+            .setPositiveButton("Update yt-dlp") { _, _ -> runYtdlpUpdate(activity) }
+            .setNeutralButton("Check App Update") { _, _ -> checkUpdate(activity) }
             .setNegativeButton("Clear Cache") { _, _ -> activity.clearAppCache() }
             .show()
     }
@@ -149,5 +149,21 @@ object AboutBox {
         val r = nums(remote); val l = nums(local)
         return r[0] > l[0] || (r[0] == l[0] && r[1] > l[1]) ||
                (r[0] == l[0] && r[1] == l[1] && r[2] > l[2])
+    }
+
+    /** Hot-update yt-dlp from PyPI with SHA-256 verification without reinstalling the APK. */
+    fun runYtdlpUpdate(activity: MainActivity) {
+        android.widget.Toast.makeText(activity, "Checking latest yt-dlp on PyPI...", android.widget.Toast.LENGTH_SHORT).show()
+        Thread {
+            val res = PythonBridge.updateYtdlp()
+            activity.runOnUiThread {
+                val msg = if (res.optBoolean("success")) {
+                    res.optString("message", "yt-dlp updated (${res.optString("version")})")
+                } else {
+                    res.optString("error", "yt-dlp update failed")
+                }
+                android.widget.Toast.makeText(activity, msg, android.widget.Toast.LENGTH_LONG).show()
+            }
+        }.start()
     }
 }

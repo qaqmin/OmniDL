@@ -5384,3 +5384,5 @@ def douyin_candidates(text):
     except Exception as e:
         _douyin_log("douyin_candidates: " + type(e).__name__ + ": " + str(e)[:120])
         return "[]"
+
+from omnidl.updater import get_ytdlp_info, update_ytdlp, reset_ytdlp  # noqa: F401

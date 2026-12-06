@@ -60,7 +60,7 @@
 
 ---
 
-## 🆕 最新版本 — `v2.1.0`
+## 🆕 最新版本 — `v2.2.0`
 
 - **全面英文化与四语文档**：应用界面、日志、构建文档全面英文化，同步上线四语 README（EN / 简体中文 / 日本語 / 한국어）。
 - **出处标识与更新通道升级**：应用内关于页、检查更新通道与代码级防盗标记全面切换至 `qaqmin`（`https://github.com/qaqmin/OmniDL`）。
@@ -140,7 +140,8 @@
 | 版本 | 亮点 |
 |---|---|
 | v2.0.0 | 🚀 **2.0 架构全面重构与正式版** — 启用规范 SemVer 版本号（`v2.0.0`）、全新 `omnidl_qaqmin` 专用发布签名、Android 原生中英自适应 + 四国语言 README、代码级 `qaqmin` 出处与加密校验、`DownloadService` 前台下载服务、FIFO 多任务队列、`QuickShareActivity` 一键分享直下、仅音频 (M4A) + 画质上限选择、47 MB `arm64-v8a` 精简包、Codeberg 镜像 + 三通道更新检查、`omnidl/` 模块化 Python 内核、0 Kotlin 告警与 GitHub Actions CI |
-| **v2.1.0** | 🧹 **剪贴板智能提示、缓存清理、X 平台模块化与自动发版 CI** — 新增切回应用时剪贴板链接轻提示直下、关于页一键清理临时缓存、从 `downloader.py` 拆出 `omnidl/platforms/twitter.py`、根目录旧原型归档至 `legacy/`，并新增打 tag 自动发版流水线 `.github/workflows/release.yml` |
+| v2.1.0 | 🧹 **剪贴板智能提示、缓存清理、X 平台模块化与自动发版 CI** — 新增切回应用时剪贴板链接轻提示直下、关于页一键清理临时缓存、从 `downloader.py` 拆出 `omnidl/platforms/twitter.py`、根目录旧原型归档至 `legacy/`，并新增打 tag 自动发版流水线 `.github/workflows/release.yml` |
+| **v2.2.0** | 🔥 **应用内一键热更新 `yt-dlp`** — 在关于页新增 **Update yt-dlp**（`omnidl/updater.py`），直接从 PyPI 拉取最新纯 Python 版 `yt-dlp`、校验官方 SHA-256 并原子热替换加载，海外站点改版无需重装 APK |
 
 [⬇️ 最新 Release](https://github.com/qaqmin/OmniDL/releases/latest) — **APK 下载点这里 / Download APK here**
 

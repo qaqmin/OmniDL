@@ -62,6 +62,11 @@ def fix_proxy():
 
 def init_runtime():
     fix_ssl()
+    try:
+        from omnidl.updater import activate_override
+        activate_override()
+    except Exception:
+        pass
     if is_android_emulator():
         t = threading.Thread(target=fix_proxy, daemon=True)
         t.start()
