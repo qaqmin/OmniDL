@@ -34,8 +34,55 @@ def test_download_format_expr():
     print("download format expr OK")
 
 
+def test_tiktok_symbols_and_proxy_passthrough():
+    import requests
+    import omnidl.platforms.tiktok as tk
+    from omnidl.runtime import set_custom_proxy
+
+    for sym in ("_TIKTOK_UA", "_tiktok_log", "_tiktok_shortlink_resolve", "_tiktok_find_video", "_tiktok_download"):
+        assert hasattr(downloader, sym), f"missing downloader.{sym}"
+        assert hasattr(tk, sym), f"missing tiktok.{sym}"
+
+    node = downloader._tiktok_find_video({"a": [{"playAddr": "https://example.com/v.mp4"}]})
+    assert node == {"playAddr": "https://example.com/v.mp4"}
+
+    dl_src = open(downloader.__file__, encoding="utf-8").read()
+    tk_src = open(tk.__file__, encoding="utf-8").read()
+    assert "proxies={}" not in tk_src
+    assert "proxies={}" not in dl_src
+
+    seen = []
+
+    class _FakeResp:
+        status_code = 200
+        headers = {}
+
+        def close(self):
+            return None
+
+    def _fake_get(url, *args, **kwargs):
+        seen.append(kwargs.get("proxies"))
+        return _FakeResp()
+
+    orig_get = requests.get
+    try:
+        requests.get = _fake_get
+        set_custom_proxy("http://127.0.0.1:7890")
+        downloader._tiktok_shortlink_resolve("https://vt.tiktok.com/ZSqWB3yRL/")
+        assert seen[-1] == {"http": "http://127.0.0.1:7890", "https": "http://127.0.0.1:7890"}
+
+        set_custom_proxy("")
+        downloader._tiktok_shortlink_resolve("https://vt.tiktok.com/ZSqWB3yRL/")
+        assert seen[-1] == {"http": None, "https": None}
+    finally:
+        requests.get = orig_get
+        set_custom_proxy("")
+    print("tiktok symbols & proxy passthrough OK")
+
+
 if __name__ == "__main__":
     test_detect_platform_tiktok()
     test_shortlink_parse()
     test_download_format_expr()
+    test_tiktok_symbols_and_proxy_passthrough()
     print("ALL TIKTOK TESTS PASS")

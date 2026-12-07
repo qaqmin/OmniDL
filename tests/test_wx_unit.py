@@ -126,12 +126,50 @@ def test_download_real_links(tmp_dir=None):
         print(f"PASS E2E {name}: {len(files)} files, {total}MB -> {files[0]}")
 
 
+def test_symbols_and_custom_proxy_passthrough():
+    import requests
+    import omnidl.platforms.weixin as wx
+    from omnidl.runtime import set_custom_proxy
+
+    assert callable(wx._requests_download_retry)
+    wx_src = open(wx.__file__, encoding="utf-8").read()
+    assert "proxies={}" not in wx_src
+
+    seen = []
+
+    class _FakeResp:
+        text = "<html>no picture list</html>"
+
+        def raise_for_status(self):
+            return None
+
+    def _fake_get(url, *args, **kwargs):
+        seen.append(kwargs.get("proxies"))
+        return _FakeResp()
+
+    orig_get = requests.get
+    try:
+        requests.get = _fake_get
+        set_custom_proxy("socks5://127.0.0.1:1080")
+        downloader._wx_download("https://mp.weixin.qq.com/s/test", ".", None)
+        assert seen[-1] == {"http": "socks5://127.0.0.1:1080", "https": "socks5://127.0.0.1:1080"}
+
+        set_custom_proxy("")
+        downloader._wx_download("https://mp.weixin.qq.com/s/test", ".", None)
+        assert seen[-1] == {"http": None, "https": None}
+    finally:
+        requests.get = orig_get
+        set_custom_proxy("")
+    print("PASS symbols & proxy passthrough weixin")
+
+
 if __name__ == "__main__":
     test_detect_platform_weixin()
     test_unescape()
     test_parse_picture_list_static()
     test_parse_picture_list_live()
     test_analyze_weixin()
+    test_symbols_and_custom_proxy_passthrough()
     if os.environ.get("OMNIDL_SKIP_E2E") == "1":
         print("== unit tests OK (E2E skipped via OMNIDL_SKIP_E2E=1) ==")
     else:

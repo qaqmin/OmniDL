@@ -66,12 +66,18 @@
 
 **OmniDL** (`https://github.com/qaqmin/OmniDL`) is a **100% local** Android media downloader built with Kotlin + Chaquopy (embedded Python 3.12) + `yt-dlp` + FFmpegKit. Every link is parsed, downloaded, and muxed directly on your device without passing through any third-party server.
 
-## 🆕 Latest Release — `v2.3.0`
+## 🆕 Latest Release — `v2.3.1`
 
-- **English Localization & 4-Language Docs**: Full English UI, logs, and build docs; 4-language README suite (`EN / 简体中文 / 日本語 / 한국어`).
-- **Authorship & Update Channel**: Updated in-app About dialog, update checker, and embedded provenance to `qaqmin` (`https://github.com/qaqmin/OmniDL`).
-- **Dedicated Release Signing Key**: Signed with OmniDL's dedicated `omnidl_qaqmin` release keystore (future releases support seamless in-place upgrades).
-- **Stability & CI**: Gated emulator proxy probing behind `_is_android_emulator()`, narrowed bare `except:` blocks, set `allowBackup="false"`, cleared all Kotlin compiler warnings to 0, and added GitHub Actions CI.
+- **Quick Share Auto-Download & `singleTask` Fix (`v2.3.1`)**: Moved `EXTRA_AUTO_DOWNLOAD` handling into `handleSharedIntent()` and added `onNewIntent()` so sharing via `QuickShareActivity` reliably triggers auto-download even when `MainActivity` is already running.
+- **Audio-Only MIME Completeness (`v2.3.1`)**: Added `.m4a`, `.mp3`, `.opus`, `.ogg`, `.flac`, `.wav`, and `.aac` MIME mappings in `saveToMediaStore()` and `openFile()` so audio-only outputs save and open properly instead of falling back to `application/octet-stream`.
+- **Private Cookie Backup & Pixiv Restore (`v2.3.1`)**: Migrated WebView cookie backups from public `Download/cookie_backup/` to app-private `filesDir/cookie_backup/` (preventing plaintext credential exposure and Scoped Storage issues) and added `pixiv` support to `restoreBackupCookie()`.
+- **Multi-Line Batch Queue & Custom Proxy (`v2.3.0`)**: Paste multiple links (one per line) to batch-queue all downloads in one tap, and configure persisted HTTP/SOCKS5 proxies via `🌐 Proxy`.
+
+### 🔄 Auto-Update via Obtainium
+
+1. Install [Obtainium](https://github.com/ImranR98/Obtainium) and tap **Add App**.
+2. Enter `https://github.com/qaqmin/OmniDL` as the **App Source URL**.
+3. *(Optional)* Set **Filter APKs by Regular Expression** to `arm64-v8a.*\.apk$` for the slim `arm64-v8a` build, then tap **Add**.
 
 ## 🎬 Bilibili Quality Matrix
 
@@ -84,7 +90,7 @@
 
 ## 📋 Version History
 
-> Continuous rapid iteration from `v0.8.0` to `1.0.45` — every milestone along the road preserved below.
+> Continuous rapid iteration from `v0.8.0` to `v2.3.1` — every milestone along the road preserved below.
 
 **Prologue · Foundation (2026-06)**
 
@@ -157,7 +163,8 @@
 | v2.0.0 | 🚀 **2.0 Architecture Overhaul** — Clean SemVer (`v2.0.0`), dedicated `omnidl_qaqmin` release key, native EN/ZH auto-i18n + 4-language READMEs, `qaqmin` provenance (`SignatureMark`, `BuildConfig`, Manifest), foreground `DownloadService`, FIFO multi-task queue, `QuickShareActivity` one-tap auto-download, Audio-Only (M4A) + Quality Cap selector, 47 MB `arm64-v8a` slim builds, Codeberg mirror + 3-channel update check, modular `omnidl/` Python core, 0 Kotlin warnings & GitHub Actions CI |
 | v2.1.0 | 🧹 **Smart Clipboard Prompt, Cache Cleanup, Twitter Module & Auto-Release CI** — Added non-intrusive clipboard link Snackbar on app resume, one-tap temporary cache cleanup in About dialog, extracted `omnidl/platforms/twitter.py`, archived legacy Flask/Capacitor prototypes to `legacy/`, and added tag-triggered `.github/workflows/release.yml` |
 | v2.2.0 | 🔥 **In-App `yt-dlp` Hot-Updater** — Added one-tap **Update yt-dlp** in the About dialog (`omnidl/updater.py`) that downloads the latest pure-Python wheel from PyPI, verifies its SHA-256 digest, and atomically hot-reloads `yt-dlp` without reinstalling the APK |
-| **v2.3.0** | 🌐 **Multi-Line Batch Queue & Custom Proxy (HTTP/SOCKS5)** — Paste multiple links (one per line) to batch-queue all downloads in one tap, added persisted Custom Proxy settings dialog (`🌐 Proxy`), and added Obtainium auto-update guide |
+| v2.3.0 | 🌐 **Multi-Line Batch Queue & Custom Proxy (HTTP/SOCKS5)** — Paste multiple links (one per line) to batch-queue all downloads in one tap, added persisted Custom Proxy settings dialog (`🌐 Proxy`), and added Obtainium auto-update guide |
+| **v2.3.1** | 🛠️ **Android Bug Fixes & Cookie Privacy Hardening** — Fixed `QuickShareActivity` auto-download and `singleTask` `onNewIntent` handling, completed Audio-Only MIME mappings (`.m4a`/`.mp3`/`.opus`/`.ogg`/`.flac`/`.wav`/`.aac`), migrated cookie backups to app-private `filesDir/cookie_backup` with `pixiv` restore support, and synchronized docs/versioning |
 
 ---
 

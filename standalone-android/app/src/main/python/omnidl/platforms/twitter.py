@@ -7,6 +7,10 @@ import json
 import os
 import re
 
+from omnidl.http_utils import requests_download_retry as _requests_download_retry
+from omnidl.runtime import get_requests_proxies
+
+
 def _safe_json(obj):
     try:
         return json.dumps(obj, ensure_ascii=False)
@@ -45,7 +49,7 @@ def _xtw_fetch_tweet(user, tid):
     for i in range(3):
         try:
             r = req.get(api, headers={"User-Agent": _XTW_UA, "Accept": "application/json"},
-                        timeout=20, proxies={})
+                        timeout=20, proxies=get_requests_proxies())
             if r.status_code == 200:
                 d = r.json()
                 tweet = d.get("tweet") or {}
@@ -186,7 +190,7 @@ def _xtw_download(url, dl_dir, progress_callback=None):
             fp = os.path.join(dl_dir, f"UD_xtw_{author}_{tid}_{i+1}.{ext}")
             try:
                 resp = req.get(purl, headers={"User-Agent": _XTW_UA},
-                               stream=True, timeout=30, proxies={})
+                               stream=True, timeout=30, proxies=get_requests_proxies())
                 resp.raise_for_status()
                 with open(fp, "wb") as f:
                     for chunk in resp.iter_content(1 << 16):
@@ -231,7 +235,7 @@ def _tiktok_shortlink_resolve(url):
         for _ in range(5):
             r = req.get(cur, headers={"User-Agent": _TIKTOK_UA},
                         allow_redirects=False, stream=True, timeout=15,
-                        proxies={})  # TikTok 必须直连，勿吃 env 代理（模拟器 _fix_proxy 代理对 TikTok 是坏的）
+                        proxies=get_requests_proxies())
             loc = r.headers.get("Location")
             r.close()
             if not loc or r.status_code not in (301, 302, 303, 307, 308):

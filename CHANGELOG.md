@@ -5,7 +5,7 @@
 
 ## 📋 Version History
 
-> Continuous rapid iteration from `v0.8.0` to `1.0.45` — every milestone along the road preserved below.
+> Continuous rapid iteration from `v0.8.0` to `v2.3.1` — every milestone along the road preserved below.
 
 **Prologue · Foundation (2026-06)**
 
@@ -78,4 +78,5 @@
 | v2.0.0 | 🚀 **2.0 Architecture Overhaul** — Clean SemVer (`v2.0.0`), dedicated `omnidl_qaqmin` release key, native EN/ZH auto-i18n + 4-language READMEs, `qaqmin` provenance (`SignatureMark`, `BuildConfig`, Manifest), foreground `DownloadService`, FIFO multi-task queue, `QuickShareActivity` one-tap auto-download, Audio-Only (M4A) + Quality Cap selector, 47 MB `arm64-v8a` slim builds, Codeberg mirror + 3-channel update check, modular `omnidl/` Python core, 0 Kotlin warnings & GitHub Actions CI |
 | v2.1.0 | 🧹 **Smart Clipboard Prompt, Cache Cleanup, Twitter Module & Auto-Release CI** — Added non-intrusive clipboard link Snackbar on app resume, one-tap temporary cache cleanup in About dialog, extracted `omnidl/platforms/twitter.py`, archived legacy Flask/Capacitor prototypes to `legacy/`, and added tag-triggered `.github/workflows/release.yml` |
 | v2.2.0 | 🔥 **In-App `yt-dlp` Hot-Updater** — Added one-tap **Update yt-dlp** in the About dialog (`omnidl/updater.py`) that downloads the latest pure-Python wheel from PyPI, verifies its SHA-256 digest, and atomically hot-reloads `yt-dlp` without reinstalling the APK |
-| **v2.3.0** | 🌐 **Multi-Line Batch Queue & Custom Proxy (HTTP/SOCKS5)** — Paste multiple links (one per line) to batch-queue all downloads in one tap, added persisted Custom Proxy settings dialog (`🌐 Proxy`), and added Obtainium auto-update guide |
+| v2.3.0 | 🌐 **Multi-Line Batch Queue & Custom Proxy (HTTP/SOCKS5)** — Paste multiple links (one per line) to batch-queue all downloads in one tap, added persisted Custom Proxy settings dialog (`🌐 Proxy`), and added Obtainium auto-update guide |
+| **v2.3.1** | 🛠️ **Android Bug Fixes & Cookie Privacy Hardening** — Fixed `QuickShareActivity` auto-download (`EXTRA_AUTO_DOWNLOAD` moved to `handleSharedIntent`) and `singleTask` `onNewIntent` handling, completed Audio-Only MIME mappings (`.m4a`/`.mp3`/`.opus`/`.ogg`/`.flac`/`.wav`/`.aac`) in `saveToMediaStore` and `openFile`, migrated cookie backups to app-private `filesDir/cookie_backup` with `pixiv` restore support, and bumped Android version to `2.3.1` (`versionCode 68`) |

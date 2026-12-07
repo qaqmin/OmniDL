@@ -73,18 +73,39 @@ def init_runtime():
         t.join(3.0)
 
 
+_CUSTOM_PROXY = ""
+
+
+def get_custom_proxy():
+    """Return the active user-configured custom proxy URL, or '' if unset."""
+    return _CUSTOM_PROXY
+
+
+def get_requests_proxies(bypass_env_when_unset=True):
+    """Return a requests-compatible proxies dict honoring custom proxy."""
+    p = _CUSTOM_PROXY
+    if p:
+        return {"http": p, "https": p}
+    if bypass_env_when_unset:
+        return {"http": None, "https": None}
+    return None
+
+
 def set_custom_proxy(proxy_url):
     """Apply or clear a user-configured HTTP/SOCKS5 proxy at runtime."""
+    global _CUSTOM_PROXY
     p = (proxy_url or "").strip()
     if p:
         if "://" not in p:
             p = "http://" + p
+        _CUSTOM_PROXY = p
         os.environ["http_proxy"] = p
         os.environ["https_proxy"] = p
         os.environ["HTTP_PROXY"] = p
         os.environ["HTTPS_PROXY"] = p
         os.environ["ALL_PROXY"] = p
         return p
+    _CUSTOM_PROXY = ""
     for k in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
         os.environ.pop(k, None)
     return ""

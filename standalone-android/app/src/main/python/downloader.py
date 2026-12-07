@@ -25,6 +25,8 @@ from omnidl.runtime import (
     is_android_emulator as _is_android_emulator,
     fix_proxy as _fix_proxy,
     init_runtime as _init_runtime,
+    get_custom_proxy,
+    get_requests_proxies,
 )
 _init_runtime()
 
@@ -164,6 +166,9 @@ def _requests_download_retry(url, filepath, headers, tries=3, progress_cb=None, 
                 time.sleep(2 * attempt)
     _bili_log(f"download gave up after {tries} tries: {type(last_err).__name__}: {str(last_err)[:160]}")
     return False
+
+
+from omnidl.http_utils import requests_download_retry as _requests_download_retry
 
 
 def _bili_4k(url, dl_dir, progress_callback=None):
@@ -1698,7 +1703,7 @@ def _ysx_parse_result(session, share_url):
         try:
             r = session.post("https://yuanbao.tencent.com/api/weixin/get_parse_result",
                              json={"type": "video_channel_url", "url": share_url, "scene": 1},
-                             headers=headers, timeout=20, proxies={})
+                             headers=headers, timeout=20, proxies=get_requests_proxies())
             if r.status_code == 200:
                 d = r.json()
                 if d.get("code") == 0 and (d.get("data") or {}).get("playable_url"):
@@ -1741,7 +1746,7 @@ def _ysx_feed_info(session, general_token, export_id):
         try:
             r = session.post(api_url,
                              json={"baseReq": {"generalToken": general_token}, "exportId": export_id},
-                             headers=headers, timeout=20, proxies={})
+                             headers=headers, timeout=20, proxies=get_requests_proxies())
             if r.status_code in (200, 201):
                 d = r.json()
                 fi = (d.get("data") or {}).get("feedInfo") or {}
@@ -3742,6 +3747,9 @@ def _tb_download(url, dl_dir, progress_callback=None, base_opts=None):
         return None
 
 
+from omnidl.platforms.tiktok import _TIKTOK_UA, _tiktok_log, _tiktok_shortlink_resolve, _tiktok_find_video
+
+
 def _tiktok_download(url, dl_dir, progress_callback=None, base_opts=None):
     """
     TikTok 专管线（纯 Python 自研，PC + 模拟器双验证）：
@@ -3750,7 +3758,7 @@ def _tiktok_download(url, dl_dir, progress_callback=None, base_opts=None):
     → 同 session 直下完整 MP4（h264+aac 已拼音轨）。
     关键：① playAddr 裸 requests 403，必须带详情页 session 的 cookies；
     ② 不走 yt-dlp——其网页抓取在模拟器 Chaquopy 里有清不掉的代理来源
-    （_fix_proxy 启用的 PC 代理对 TikTok 坏），自研管线全程 requests+proxies={}
+    （_fix_proxy 启用的 PC 代理对 TikTok 坏），自研管线统一走 get_requests_proxies()
     显式直连。失败降级 yt-dlp（PC 环境可用）。
     """
     _tiktok_log(f"enter: url={url[:80]}")
@@ -3767,7 +3775,7 @@ def _tiktok_download(url, dl_dir, progress_callback=None, base_opts=None):
         ua = _TIKTOK_UA
         s = req.Session()
         s.headers["User-Agent"] = ua
-        r = s.get(page_url, timeout=25, proxies={})  # 显式直连
+        r = s.get(page_url, timeout=25, proxies=get_requests_proxies())
         r.raise_for_status()
         m = re.search(
             r'<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>(.*?)</script>',
@@ -3796,7 +3804,7 @@ def _tiktok_download(url, dl_dir, progress_callback=None, base_opts=None):
         out = os.path.join(dl_dir, f"UD_{title}.mp4")
         # 同 session 带 cookies 直下（裸 requests 403；session 已有 tt_chain_token）
         total = 0
-        with s.get(play, stream=True, timeout=30, proxies={},
+        with s.get(play, stream=True, timeout=30, proxies=get_requests_proxies(),
                    headers={"Referer": "https://www.tiktok.com/"}) as resp:
             resp.raise_for_status()
             ct = resp.headers.get("Content-Type", "")

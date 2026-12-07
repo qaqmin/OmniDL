@@ -60,12 +60,18 @@
 
 ---
 
-## 🆕 最新版本 — `v2.3.0`
+## 🆕 最新版本 — `v2.3.1`
 
-- **全面英文化与四语文档**：应用界面、日志、构建文档全面英文化，同步上线四语 README（EN / 简体中文 / 日本語 / 한국어）。
-- **出处标识与更新通道升级**：应用内关于页、检查更新通道与代码级防盗标记全面切换至 `qaqmin`（`https://github.com/qaqmin/OmniDL`）。
-- **独立专用发布签名**：启用全新 OmniDL 专用签名密钥 `omnidl_qaqmin`，后续版本永久支持平滑覆盖安装。
-- **稳定性与 CI 加固**：真机屏蔽 `10.0.2.2:6789` 模拟器代理探测、收窄裸 `except:`、开启 `allowBackup="false"`、清除全部 Kotlin 编译告警并上线 GitHub Actions CI。
+- **快速分享自动下载与 `singleTask` 修复（`v2.3.1`）**：将 `EXTRA_AUTO_DOWNLOAD` 处理移回 `handleSharedIntent()` 并覆盖 `onNewIntent()`，修复从系统分享菜单经 `QuickShareActivity` 复用 `MainActivity` 时丢弃新 Intent 或未触发自动下载的问题。
+- **纯音频 MIME 映射补全（`v2.3.1`）**：在 `saveToMediaStore()` 与 `openFile()` 中补齐 `.m4a`、`.mp3`、`.opus`、`.ogg`、`.flac`、`.wav`、`.aac` 映射，避免纯音频产物落盘为 `application/octet-stream`。
+- **Cookie 私有存储加固与 Pixiv 恢复（`v2.3.1`）**：将 WebView Cookie 备份从公共目录 `Download/cookie_backup/` 迁移至应用私有目录 `filesDir/cookie_backup/`，消除明文凭证泄露与 Scoped Storage 风险，并在 `restoreBackupCookie()` 中补齐 `pixiv` 平台还原。
+- **多行批量入队与自定义代理（`v2.3.0`）**：支持一次粘贴多行链接一键整批入队下载，并新增可持久化 HTTP/SOCKS5 代理设置（`🌐 代理`）。
+
+### 🔄 Obtainium 自动更新配置指南
+
+1. 安装 [Obtainium](https://github.com/ImranR98/Obtainium)，点击 **添加应用（Add App）**。
+2. 在 **应用来源 URL** 填入 `https://github.com/qaqmin/OmniDL`。
+3. *（可选）* 如需自动匹配 `arm64-v8a` 精简包，可在 **APK 正则过滤** 中填入 `arm64-v8a.*\.apk$`，点击 **添加** 即可自动追踪 GitHub Release 更新。
 
 ## 📋 版本迭代记录 / Version History
 
@@ -142,7 +148,8 @@
 | v2.0.0 | 🚀 **2.0 架构全面重构与正式版** — 启用规范 SemVer 版本号（`v2.0.0`）、全新 `omnidl_qaqmin` 专用发布签名、Android 原生中英自适应 + 四国语言 README、代码级 `qaqmin` 出处与加密校验、`DownloadService` 前台下载服务、FIFO 多任务队列、`QuickShareActivity` 一键分享直下、仅音频 (M4A) + 画质上限选择、47 MB `arm64-v8a` 精简包、Codeberg 镜像 + 三通道更新检查、`omnidl/` 模块化 Python 内核、0 Kotlin 告警与 GitHub Actions CI |
 | v2.1.0 | 🧹 **剪贴板智能提示、缓存清理、X 平台模块化与自动发版 CI** — 新增切回应用时剪贴板链接轻提示直下、关于页一键清理临时缓存、从 `downloader.py` 拆出 `omnidl/platforms/twitter.py`、根目录旧原型归档至 `legacy/`，并新增打 tag 自动发版流水线 `.github/workflows/release.yml` |
 | v2.2.0 | 🔥 **应用内一键热更新 `yt-dlp`** — 在关于页新增 **Update yt-dlp**（`omnidl/updater.py`），直接从 PyPI 拉取最新纯 Python 版 `yt-dlp`、校验官方 SHA-256 并原子热替换加载，海外站点改版无需重装 APK |
-| **v2.3.0** | 🌐 **多行批量入队与自定义代理（HTTP/SOCKS5）** — 支持输入框一次粘贴多行链接一键整批加入队列下载、新增可持久化自定义代理设置（`🌐 代理`），并补充 Obtainium 自动更新指南 |
+| v2.3.0 | 🌐 **多行批量入队与自定义代理（HTTP/SOCKS5）** — 支持输入框一次粘贴多行链接一键整批加入队列下载、新增可持久化自定义代理设置（`🌐 代理`），并补充 Obtainium 自动更新指南 |
+| **v2.3.1** | 🛠️ **Android 客户端修复与 Cookie 隐私加固** — 修复 `QuickShareActivity` 自动下载与 `singleTask` `onNewIntent` 丢弃分享链接问题、补全纯音频 MIME 映射（`.m4a`/`.mp3`/`.opus`/`.ogg`/`.flac`/`.wav`/`.aac`）、Cookie 备份迁移至应用私有目录 `filesDir/cookie_backup` 并补齐 `pixiv` 还原，同步更新文档与版本号 |
 
 [⬇️ 最新 Release](https://github.com/qaqmin/OmniDL/releases/latest) — **APK 下载点这里 / Download APK here**
 

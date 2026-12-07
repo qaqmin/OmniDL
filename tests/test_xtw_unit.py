@@ -51,10 +51,48 @@ def test_wiring():
     print("wiring OK")
 
 
+def test_symbols_and_custom_proxy_passthrough():
+    import requests
+    import omnidl.platforms.twitter as tw
+    from omnidl.runtime import set_custom_proxy
+
+    assert callable(tw._requests_download_retry)
+    tw_src = open(tw.__file__, encoding="utf-8").read()
+    assert "proxies={}" not in tw_src
+
+    seen = []
+
+    class _FakeResp:
+        status_code = 200
+
+        def json(self):
+            return {"tweet": {"id": "1", "text": "ok", "media": {}}}
+
+    def _fake_get(url, *args, **kwargs):
+        seen.append(kwargs.get("proxies"))
+        return _FakeResp()
+
+    orig_get = requests.get
+    try:
+        requests.get = _fake_get
+        set_custom_proxy("http://127.0.0.1:7890")
+        assert tw._xtw_fetch_tweet("nasa", "2100953558015250850") is not None
+        assert seen[-1] == {"http": "http://127.0.0.1:7890", "https": "http://127.0.0.1:7890"}
+
+        set_custom_proxy("")
+        assert tw._xtw_fetch_tweet("nasa", "2100953558015250850") is not None
+        assert seen[-1] == {"http": None, "https": None}
+    finally:
+        requests.get = orig_get
+        set_custom_proxy("")
+    print("symbols & proxy passthrough OK")
+
+
 if __name__ == "__main__":
     test_detect_platform_x()
     test_tweet_extract()
     test_normalize_twitter_domain()
     test_pick_best_video()
     test_wiring()
+    test_symbols_and_custom_proxy_passthrough()
     print("ALL X (TWITTER) TESTS PASS")

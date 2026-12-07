@@ -65,15 +65,10 @@ class LoginActivity : AppCompatActivity() {
             } else {
                 "No login cookies detected; please make sure you are signed in"
             }
-            // 备份 cookie 到公共外部存储（防 uninstall/清除数据丢失，重装后自动恢复）。
-            // 注意：App 外部目录（getExternalFilesDir）会被 pm clear 连带清除——实测。
-            // 必须放公共目录 /sdcard/cookie_backup/（pm clear 不清公共存储）。
+            // 备份 cookie 到 App 私有内部存储（避免明文凭证泄露到公共 Download 目录并规避 Scoped Storage 风险）
             if (cookie.isNotEmpty()) {
                 try {
-                    val backupDir = java.io.File(
-                        android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS),
-                        "cookie_backup"
-                    )
+                    val backupDir = java.io.File(filesDir, "cookie_backup")
                     if (!backupDir.exists()) backupDir.mkdirs()
                     java.io.File(backupDir, "$platform.txt").writeText(cookie)
                 } catch (_: Exception) {
@@ -85,13 +80,10 @@ class LoginActivity : AppCompatActivity() {
     }
 
     companion object {
-        /** 启动登录页前恢复备份 cookie（App 数据被清时自动还原，防重复登录触发风控） */
-        fun restoreBackupCookie(@Suppress("UNUSED_PARAMETER") context: android.content.Context, platform: String): Boolean {
+        /** 启动登录页前恢复备份 cookie（从 App 私有目录自动还原，防重复登录触发风控） */
+        fun restoreBackupCookie(context: android.content.Context, platform: String): Boolean {
             return try {
-                val f = java.io.File(
-                    android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS),
-                    "cookie_backup/$platform.txt"
-                )
+                val f = java.io.File(java.io.File(context.filesDir, "cookie_backup"), "$platform.txt")
                 if (!f.exists()) return false
                 val cookie = f.readText()
                 if (cookie.isBlank()) return false
@@ -102,6 +94,7 @@ class LoginActivity : AppCompatActivity() {
                     "xiaohongshu" -> "https://www.xiaohongshu.com/"
                     "douyin" -> "https://www.douyin.com/"
                     "yuanbao" -> "https://yuanbao.tencent.com/"
+                    "pixiv" -> "https://www.pixiv.net/"
                     // 微博 cookie 存 .weibo.com 域（SUB/SUBP 等），备份还原必须回主域
                     "weibo" -> "https://weibo.com/"
                     else -> return false

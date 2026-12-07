@@ -11,6 +11,10 @@ import re
 import time
 
 
+from omnidl.http_utils import requests_download_retry as _requests_download_retry
+from omnidl.runtime import get_requests_proxies
+
+
 def _safe_json(obj):
     try:
         return json.dumps(obj, ensure_ascii=False)
@@ -176,7 +180,7 @@ def _wx_download(url, dl_dir, progress_callback=None):
                 pass
 
     try:
-        resp = _req.get(url, headers={"User-Agent": _WX_UA}, timeout=20, proxies={})
+        resp = _req.get(url, headers={"User-Agent": _WX_UA}, timeout=20, proxies=get_requests_proxies())
         resp.raise_for_status()
         pics, title, _ = _wx_parse_picture_list(resp.text)
         if not pics:

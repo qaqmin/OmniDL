@@ -225,12 +225,7 @@ class MainActivity : AppCompatActivity() {
                 val text = clip.getItemAt(0).text?.toString() ?: ""
                 val url = extractUrl(text)
                 binding.etUrl.setText(url)
-                if (intent.getBooleanExtra(EXTRA_AUTO_DOWNLOAD, false)) {
-                    addLog("Quick Share auto-download: $url")
-                    startDownload(url)
-                } else {
-                    analyzeUrl(url)
-                }
+                analyzeUrl(url)
             }
         }
 
@@ -258,13 +253,25 @@ class MainActivity : AppCompatActivity() {
         startActivity(intent)
     }
 
-    private fun handleSharedIntent() {
-        if (intent?.action == android.content.Intent.ACTION_SEND) {
-            intent.getStringExtra(android.content.Intent.EXTRA_TEXT)?.let { text ->
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleSharedIntent(intent)
+    }
+
+    private fun handleSharedIntent(targetIntent: Intent? = intent) {
+        if (targetIntent?.action == android.content.Intent.ACTION_SEND) {
+            targetIntent.getStringExtra(android.content.Intent.EXTRA_TEXT)?.let { text ->
                 addLog("Received share intent: ${text.take(100)}...")
                 val url = extractUrl(text)
                 binding.etUrl.setText(url)
-                analyzeUrl(url)
+                if (targetIntent.getBooleanExtra(EXTRA_AUTO_DOWNLOAD, false)) {
+                    targetIntent.removeExtra(EXTRA_AUTO_DOWNLOAD)
+                    addLog("Quick Share auto-download: $url")
+                    startDownload(url)
+                } else {
+                    analyzeUrl(url)
+                }
             }
         }
     }
@@ -648,12 +655,20 @@ class MainActivity : AppCompatActivity() {
                 return
             }
             val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", file)
+            val lowerPath = path.lowercase(Locale.ROOT)
             val mime = when {
-                path.endsWith(".mp4") || path.endsWith(".mkv") || path.endsWith(".webm") -> "video/*"
-                path.endsWith(".jpg") || path.endsWith(".jpeg") -> "image/jpeg"
-                path.endsWith(".png") -> "image/png"
-                path.endsWith(".gif") -> "image/gif"
-                path.endsWith(".webp") -> "image/webp"
+                lowerPath.endsWith(".mp4") || lowerPath.endsWith(".mkv") || lowerPath.endsWith(".webm") -> "video/*"
+                lowerPath.endsWith(".m4a") -> "audio/mp4"
+                lowerPath.endsWith(".mp3") -> "audio/mpeg"
+                lowerPath.endsWith(".opus") -> "audio/opus"
+                lowerPath.endsWith(".ogg") -> "audio/ogg"
+                lowerPath.endsWith(".flac") -> "audio/flac"
+                lowerPath.endsWith(".wav") -> "audio/wav"
+                lowerPath.endsWith(".aac") -> "audio/aac"
+                lowerPath.endsWith(".jpg") || lowerPath.endsWith(".jpeg") -> "image/jpeg"
+                lowerPath.endsWith(".png") -> "image/png"
+                lowerPath.endsWith(".gif") -> "image/gif"
+                lowerPath.endsWith(".webp") -> "image/webp"
                 else -> "*/*"
             }
             val intent = Intent(Intent.ACTION_VIEW).apply {
@@ -698,12 +713,20 @@ class MainActivity : AppCompatActivity() {
             } else {
                 displayName
             }
+            val lowerName = nameWithType.lowercase(Locale.ROOT)
             val mimeType = when {
-                nameWithType.endsWith(".mp4") || nameWithType.endsWith(".mkv") || nameWithType.endsWith(".webm") -> "video/mp4"
-                nameWithType.endsWith(".jpg") || nameWithType.endsWith(".jpeg") -> "image/jpeg"
-                nameWithType.endsWith(".png") -> "image/png"
-                nameWithType.endsWith(".gif") -> "image/gif"
-                nameWithType.endsWith(".webp") -> "image/webp"
+                lowerName.endsWith(".mp4") || lowerName.endsWith(".mkv") || lowerName.endsWith(".webm") -> "video/mp4"
+                lowerName.endsWith(".m4a") -> "audio/mp4"
+                lowerName.endsWith(".mp3") -> "audio/mpeg"
+                lowerName.endsWith(".opus") -> "audio/opus"
+                lowerName.endsWith(".ogg") -> "audio/ogg"
+                lowerName.endsWith(".flac") -> "audio/flac"
+                lowerName.endsWith(".wav") -> "audio/wav"
+                lowerName.endsWith(".aac") -> "audio/aac"
+                lowerName.endsWith(".jpg") || lowerName.endsWith(".jpeg") -> "image/jpeg"
+                lowerName.endsWith(".png") -> "image/png"
+                lowerName.endsWith(".gif") -> "image/gif"
+                lowerName.endsWith(".webp") -> "image/webp"
                 else -> "application/octet-stream"
             }
 
