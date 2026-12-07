@@ -29,10 +29,13 @@ jobs:
           pip install requests certifi yt-dlp
           for f in tests/test_*_unit.py; do python "$f"; done
       - name: Decode signing keystore (if configured)
-        if: ${{ secrets.UD_KEYSTORE_B64 != '' }}
+        env:
+          UD_KEYSTORE_B64: ${{ secrets.UD_KEYSTORE_B64 }}
         run: |
-          mkdir -p signing
-          echo "${{ secrets.UD_KEYSTORE_B64 }}" | base64 -d > signing/omnidl_release.jks
+          if [ -n "$UD_KEYSTORE_B64" ]; then
+            mkdir -p signing
+            echo "$UD_KEYSTORE_B64" | base64 -d > signing/omnidl_release.jks
+          fi
       - name: Run Kotlin tests & build APKs
         working-directory: standalone-android
         env:

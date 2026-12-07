@@ -66,12 +66,12 @@
 
 **OmniDL** (`https://github.com/qaqmin/OmniDL`) is a **100% local** Android media downloader built with Kotlin + Chaquopy (embedded Python 3.12) + `yt-dlp` + FFmpegKit. Every link is parsed, downloaded, and muxed directly on your device without passing through any third-party server.
 
-## 🆕 Latest Release — `v2.3.1`
+## 🆕 Latest Release — `v2.4.0`
 
-- **Quick Share Auto-Download & `singleTask` Fix (`v2.3.1`)**: Moved `EXTRA_AUTO_DOWNLOAD` handling into `handleSharedIntent()` and added `onNewIntent()` so sharing via `QuickShareActivity` reliably triggers auto-download even when `MainActivity` is already running.
-- **Audio-Only MIME Completeness (`v2.3.1`)**: Added `.m4a`, `.mp3`, `.opus`, `.ogg`, `.flac`, `.wav`, and `.aac` MIME mappings in `saveToMediaStore()` and `openFile()` so audio-only outputs save and open properly instead of falling back to `application/octet-stream`.
-- **Private Cookie Backup & Pixiv Restore (`v2.3.1`)**: Migrated WebView cookie backups from public `Download/cookie_backup/` to app-private `filesDir/cookie_backup/` (preventing plaintext credential exposure and Scoped Storage issues) and added `pixiv` support to `restoreBackupCookie()`.
-- **Multi-Line Batch Queue & Custom Proxy (`v2.3.0`)**: Paste multiple links (one per line) to batch-queue all downloads in one tap, and configure persisted HTTP/SOCKS5 proxies via `🌐 Proxy`.
+- **True Background `DownloadService` Engine (`v2.4.0`)**: Moved queue execution, `PythonBridge` downloads, FFmpegKit remuxing, and MediaStore saving out of `MainActivity` into the foreground `DownloadService` so downloads keep running reliably in the background and you can enqueue new links anytime without disabling the Download button.
+- **Persistent Queue, Cancel & Retry (`v2.4.0`)**: Added Gson-backed queue persistence across restarts, live `StateFlow` UI updates, one-tap Cancel in both the progress bar and notification tray, and a Queue Management dialog (`Retry Failed`, `Cancel Active`, `Clear Finished`).
+- **Dedicated `SettingsActivity` (`v2.4.0`)**: Added a full Settings screen accessible from the gear button with Download Defaults (Audio-Only, Quality Cap, Wi-Fi Only downloads, Custom `Downloads/` subdirectory), Network & Cookies (persisted HTTP/SOCKS5 proxy + Netscape `cookies.txt` import), and Tools (`Update yt-dlp`, `Clear Temporary Cache`, `About OmniDL`).
+- **500-Item History & Release CI Fix (`v2.4.0`)**: Raised retained download history from 100 to 500 items via `MediaStoreSaver` and fixed `.github/workflows/release.yml` APK output handling.
 
 ### 🔄 Auto-Update via Obtainium
 
@@ -90,7 +90,7 @@
 
 ## 📋 Version History
 
-> Continuous rapid iteration from `v0.8.0` to `v2.3.1` — every milestone along the road preserved below.
+> Continuous rapid iteration from `v0.8.0` to `v2.4.0` — every milestone along the road preserved below.
 
 **Prologue · Foundation (2026-06)**
 
@@ -164,7 +164,8 @@
 | v2.1.0 | 🧹 **Smart Clipboard Prompt, Cache Cleanup, Twitter Module & Auto-Release CI** — Added non-intrusive clipboard link Snackbar on app resume, one-tap temporary cache cleanup in About dialog, extracted `omnidl/platforms/twitter.py`, archived legacy Flask/Capacitor prototypes to `legacy/`, and added tag-triggered `.github/workflows/release.yml` |
 | v2.2.0 | 🔥 **In-App `yt-dlp` Hot-Updater** — Added one-tap **Update yt-dlp** in the About dialog (`omnidl/updater.py`) that downloads the latest pure-Python wheel from PyPI, verifies its SHA-256 digest, and atomically hot-reloads `yt-dlp` without reinstalling the APK |
 | v2.3.0 | 🌐 **Multi-Line Batch Queue & Custom Proxy (HTTP/SOCKS5)** — Paste multiple links (one per line) to batch-queue all downloads in one tap, added persisted Custom Proxy settings dialog (`🌐 Proxy`), and added Obtainium auto-update guide |
-| **v2.3.1** | 🛠️ **Android Bug Fixes & Cookie Privacy Hardening** — Fixed `QuickShareActivity` auto-download and `singleTask` `onNewIntent` handling, completed Audio-Only MIME mappings (`.m4a`/`.mp3`/`.opus`/`.ogg`/`.flac`/`.wav`/`.aac`), migrated cookie backups to app-private `filesDir/cookie_backup` with `pixiv` restore support, and synchronized docs/versioning |
+| v2.3.1 | 🛠️ **Android Bug Fixes & Cookie Privacy Hardening** — Fixed `QuickShareActivity` auto-download and `singleTask` `onNewIntent` handling, completed Audio-Only MIME mappings (`.m4a`/`.mp3`/`.opus`/`.ogg`/`.flac`/`.wav`/`.aac`), migrated cookie backups to app-private `filesDir/cookie_backup` with `pixiv` restore support, and synchronized docs/versioning |
+| **v2.4.0** | ⚙️ **True Background Download Engine & Settings Screen** — Moved queue execution, downloading, muxing, and MediaStore saving into foreground `DownloadService`, added persistent queue with cancel/retry & notification-tray cancel, added dedicated `SettingsActivity` (Wi-Fi Only downloads, custom `Downloads/` subdirectory, Netscape `cookies.txt` import, persisted defaults), raised download history to 500 items, and fixed `.github/workflows/release.yml` |
 
 ---
 

@@ -100,7 +100,7 @@
                 android:layout_height="48dp"
                 android:layout_weight="1"
                 android:backgroundTint="#F59E0B"
-                android:enabled="false"
+                android:enabled="true"
                 android:text="@string/btn_download"
                 android:textColor="@android:color/white" />
         </LinearLayout>
@@ -136,6 +136,11 @@
 
             <TextView
                 android:id="@+id/tvQueueStatus"
+                android:background="@drawable/bg_button_small"
+                android:clickable="true"
+                android:focusable="true"
+                android:paddingHorizontal="8dp"
+                android:paddingVertical="3dp"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:textColor="#F59E0B"
@@ -353,6 +358,21 @@
 
             <TextView
                 android:id="@+id/tvSpeed"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:textColor="#8B8FA8"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/btnCancelDownload"
+                android:layout_marginStart="10dp"
+                android:background="@drawable/bg_button_small"
+                android:clickable="true"
+                android:focusable="true"
+                android:paddingHorizontal="8dp"
+                android:paddingVertical="2dp"
+                android:text="@android:string/cancel"
+                android:visibility="gone"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:textColor="#8B8FA8"

@@ -37,4 +37,28 @@
         <item>480p 上限</item>
     </string-array>
     <string name="btn_proxy">🌐 代理</string>
+    <string name="btn_back">← 返回</string>
+    <string name="settings_title">设置</string>
+    <string name="settings_section_download">默认下载设置</string>
+    <string name="settings_default_audio_only">默认仅下载音频 (M4A)</string>
+    <string name="settings_wifi_only">仅在 Wi-Fi 下下载</string>
+    <string name="settings_default_quality">默认画质上限</string>
+    <string name="settings_custom_subdir_label">自定义 Downloads 子目录</string>
+    <string name="settings_custom_subdir_hint">例如 OmniDL（留空则直接保存到 Downloads/）</string>
+    <string name="settings_subdir_preview">保存路径: %1$s</string>
+    <string name="settings_section_network">网络与 Cookies</string>
+    <string name="settings_proxy_label">自定义代理 (HTTP / SOCKS5)</string>
+    <string name="settings_proxy_hint">http://127.0.0.1:7890 或 socks5://127.0.0.1:1080</string>
+    <string name="settings_btn_save_proxy">保存代理</string>
+    <string name="settings_proxy_saved">代理已启用: %1$s</string>
+    <string name="settings_proxy_cleared">代理已关闭（直连）</string>
+    <string name="settings_btn_import_cookies">导入 cookies.txt (Netscape 格式)</string>
+    <string name="settings_cookies_hint">选择标准 Netscape 格式 cookies.txt，自动注入 WebView 会话。</string>
+    <string name="settings_cookies_imported">已成功导入 %1$d 条 Cookie</string>
+    <string name="settings_cookies_empty">文件中未找到有效的未过期 Cookie</string>
+    <string name="settings_cookies_failed">导入 Cookie 失败: %1$s</string>
+    <string name="settings_section_tools">维护与关于</string>
+    <string name="settings_btn_update_ytdlp">应用内热更新 yt-dlp</string>
+    <string name="settings_btn_clear_cache">清理临时缓存</string>
+    <string name="settings_btn_about">关于 OmniDL</string>
 </resources>

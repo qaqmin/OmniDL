@@ -60,12 +60,12 @@
 
 ---
 
-## 🆕 最新版本 — `v2.3.1`
+## 🆕 最新版本 — `v2.4.0`
 
-- **快速分享自动下载与 `singleTask` 修复（`v2.3.1`）**：将 `EXTRA_AUTO_DOWNLOAD` 处理移回 `handleSharedIntent()` 并覆盖 `onNewIntent()`，修复从系统分享菜单经 `QuickShareActivity` 复用 `MainActivity` 时丢弃新 Intent 或未触发自动下载的问题。
-- **纯音频 MIME 映射补全（`v2.3.1`）**：在 `saveToMediaStore()` 与 `openFile()` 中补齐 `.m4a`、`.mp3`、`.opus`、`.ogg`、`.flac`、`.wav`、`.aac` 映射，避免纯音频产物落盘为 `application/octet-stream`。
-- **Cookie 私有存储加固与 Pixiv 恢复（`v2.3.1`）**：将 WebView Cookie 备份从公共目录 `Download/cookie_backup/` 迁移至应用私有目录 `filesDir/cookie_backup/`，消除明文凭证泄露与 Scoped Storage 风险，并在 `restoreBackupCookie()` 中补齐 `pixiv` 平台还原。
-- **多行批量入队与自定义代理（`v2.3.0`）**：支持一次粘贴多行链接一键整批入队下载，并新增可持久化 HTTP/SOCKS5 代理设置（`🌐 代理`）。
+- **真后台 `DownloadService` 引擎（`v2.4.0`）**：将队列消费、`PythonBridge` 下载、FFmpegKit 合并与 MediaStore 落盘完整迁移至前台 `DownloadService`，下载不再受 `MainActivity` 生命周期限制，下载过程中不再禁用下载按钮，随时可继续入队新链接。
+- **持久化队列、取消与失败重试（`v2.4.0`）**：队列状态持久化保存、重启自动恢复，接入 `StateFlow` 实时刷新进度与日志，支持进度区与通知栏一键取消，点击队列徽章可打开队列管理弹窗（重试失败项 / 取消当前任务 / 清理已完成）。
+- **独立 `SettingsActivity` 设置页（`v2.4.0`）**：点击顶部齿轮按钮进入独立设置页，支持默认仅音频与画质上限、**仅 Wi-Fi 下载**、自定义 `Downloads/` 子目录、HTTP/SOCKS5 代理、Netscape `cookies.txt` 导入，以及 `yt-dlp` 热更新、清理缓存与关于入口。
+- **500 条历史记录与 `release.yml` 修复（`v2.4.0`）**：历史记录上限由 100 条提升至 500 条，并修复 `.github/workflows/release.yml` 自动发版流程。
 
 ### 🔄 Obtainium 自动更新配置指南
 
@@ -149,7 +149,8 @@
 | v2.1.0 | 🧹 **剪贴板智能提示、缓存清理、X 平台模块化与自动发版 CI** — 新增切回应用时剪贴板链接轻提示直下、关于页一键清理临时缓存、从 `downloader.py` 拆出 `omnidl/platforms/twitter.py`、根目录旧原型归档至 `legacy/`，并新增打 tag 自动发版流水线 `.github/workflows/release.yml` |
 | v2.2.0 | 🔥 **应用内一键热更新 `yt-dlp`** — 在关于页新增 **Update yt-dlp**（`omnidl/updater.py`），直接从 PyPI 拉取最新纯 Python 版 `yt-dlp`、校验官方 SHA-256 并原子热替换加载，海外站点改版无需重装 APK |
 | v2.3.0 | 🌐 **多行批量入队与自定义代理（HTTP/SOCKS5）** — 支持输入框一次粘贴多行链接一键整批加入队列下载、新增可持久化自定义代理设置（`🌐 代理`），并补充 Obtainium 自动更新指南 |
-| **v2.3.1** | 🛠️ **Android 客户端修复与 Cookie 隐私加固** — 修复 `QuickShareActivity` 自动下载与 `singleTask` `onNewIntent` 丢弃分享链接问题、补全纯音频 MIME 映射（`.m4a`/`.mp3`/`.opus`/`.ogg`/`.flac`/`.wav`/`.aac`）、Cookie 备份迁移至应用私有目录 `filesDir/cookie_backup` 并补齐 `pixiv` 还原，同步更新文档与版本号 |
+| v2.3.1 | 🛠️ **Android 客户端修复与 Cookie 隐私加固** — 修复 `QuickShareActivity` 自动下载与 `singleTask` `onNewIntent` 丢弃分享链接问题、补全纯音频 MIME 映射（`.m4a`/`.mp3`/`.opus`/`.ogg`/`.flac`/`.wav`/`.aac`）、Cookie 备份迁移至应用私有目录 `filesDir/cookie_backup` 并补齐 `pixiv` 还原，同步更新文档与版本号 |
+| **v2.4.0** | ⚙️ **真后台下载引擎与独立设置页** — 下载队列与执行引擎迁入前台 `DownloadService`、持久化队列 + 进度区/通知栏取消 + 失败重试弹窗、新增独立 `SettingsActivity`（仅 Wi-Fi 下载、自定义 `Downloads/` 子目录、Netscape `cookies.txt` 导入、默认下载偏好）、历史记录扩容至 500 条并修复 `.github/workflows/release.yml` |
 
 [⬇️ 最新 Release](https://github.com/qaqmin/OmniDL/releases/latest) — **APK 下载点这里 / Download APK here**
 

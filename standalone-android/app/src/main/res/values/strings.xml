@@ -37,4 +37,28 @@
         <item>480p Max</item>
     </string-array>
     <string name="btn_proxy">🌐 Proxy</string>
+    <string name="btn_back">← Back</string>
+    <string name="settings_title">Settings</string>
+    <string name="settings_section_download">Download Defaults</string>
+    <string name="settings_default_audio_only">Default Audio Only (M4A)</string>
+    <string name="settings_wifi_only">Wi-Fi Only Downloads</string>
+    <string name="settings_default_quality">Default Quality Cap</string>
+    <string name="settings_custom_subdir_label">Custom Downloads Subdirectory</string>
+    <string name="settings_custom_subdir_hint">e.g. OmniDL (leave empty for Downloads/)</string>
+    <string name="settings_subdir_preview">Save path: %1$s</string>
+    <string name="settings_section_network">Network &amp; Cookies</string>
+    <string name="settings_proxy_label">Custom Proxy (HTTP / SOCKS5)</string>
+    <string name="settings_proxy_hint">http://127.0.0.1:7890 or socks5://127.0.0.1:1080</string>
+    <string name="settings_btn_save_proxy">Save Proxy</string>
+    <string name="settings_proxy_saved">Proxy enabled: %1$s</string>
+    <string name="settings_proxy_cleared">Proxy disabled (Direct)</string>
+    <string name="settings_btn_import_cookies">Import cookies.txt (Netscape)</string>
+    <string name="settings_cookies_hint">Import a standard Netscape cookies.txt file into WebView cookies.</string>
+    <string name="settings_cookies_imported">Imported %1$d cookies</string>
+    <string name="settings_cookies_empty">No valid non-expired cookies found in file</string>
+    <string name="settings_cookies_failed">Failed to import cookies: %1$s</string>
+    <string name="settings_section_tools">Tools &amp; Maintenance</string>
+    <string name="settings_btn_update_ytdlp">Update yt-dlp</string>
+    <string name="settings_btn_clear_cache">Clear Temporary Cache</string>
+    <string name="settings_btn_about">About OmniDL</string>
 </resources>

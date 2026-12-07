@@ -9,7 +9,9 @@ import android.net.Uri
 import android.view.LayoutInflater
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
 import org.json.JSONObject
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -31,7 +33,7 @@ object AboutBox {
     data class UpdateCheckResult(val tag: String, val downloadUrl: String, val source: String)
 
     /** Startup / About dialog */
-    fun show(activity: MainActivity, isStartup: Boolean) {
+    fun show(activity: AppCompatActivity, isStartup: Boolean = false) {
         val view = LayoutInflater.from(activity).inflate(R.layout.dialog_about, null)
         val tvTag = view.findViewById<TextView>(R.id.tvAboutTag)
         tvTag.text = if (isStartup)
@@ -43,19 +45,19 @@ object AboutBox {
             .setView(view)
             .setPositiveButton("Update yt-dlp") { _, _ -> runYtdlpUpdate(activity) }
             .setNeutralButton("Check App Update") { _, _ -> checkUpdate(activity) }
-            .setNegativeButton("Clear Cache") { _, _ -> activity.clearAppCache() }
+            .setNegativeButton("Clear Cache") { _, _ -> clearAppCache(activity) }
             .show()
     }
 
     /** Open external URL */
-    fun open(activity: MainActivity, url: String) {
+    fun open(activity: AppCompatActivity, url: String) {
         try {
             activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         } catch (_: Exception) { }
     }
 
     /** Check for updates across GitHub and Codeberg mirror */
-    fun checkUpdate(activity: MainActivity) {
+    fun checkUpdate(activity: AppCompatActivity) {
         val local = try {
             activity.packageManager.getPackageInfo(activity.packageName, 0).versionName ?: ""
         } catch (_: Exception) { "" }
@@ -152,7 +154,8 @@ object AboutBox {
     }
 
     /** Hot-update yt-dlp from PyPI with SHA-256 verification without reinstalling the APK. */
-    fun runYtdlpUpdate(activity: MainActivity) {
+    /** Hot-update yt-dlp from PyPI with SHA-256 verification without reinstalling the APK. */
+    fun runYtdlpUpdate(activity: AppCompatActivity) {
         android.widget.Toast.makeText(activity, "Checking latest yt-dlp on PyPI...", android.widget.Toast.LENGTH_SHORT).show()
         Thread {
             val res = PythonBridge.updateYtdlp()
@@ -163,6 +166,35 @@ object AboutBox {
                     res.optString("error", "yt-dlp update failed")
                 }
                 android.widget.Toast.makeText(activity, msg, android.widget.Toast.LENGTH_LONG).show()
+            }
+        }.start()
+    }
+
+    /** Safely remove leftover temporary download & merge cache files without touching saved gallery media. */
+    fun clearAppCache(activity: AppCompatActivity) {
+        if (activity is MainActivity) {
+            activity.clearAppCache()
+            return
+        }
+        Thread {
+            var freed = 0L
+            val targets = listOfNotNull(
+                activity.cacheDir,
+                File(activity.filesDir, "downloads"),
+                activity.getExternalFilesDir(null)?.let { File(it, "downloads") }
+            )
+            for (dir in targets) {
+                if (!dir.exists()) continue
+                dir.walkBottomUp().forEach { f ->
+                    if (f != dir && f.isFile && !f.name.endsWith(".json") && !f.name.contains("cookie", ignoreCase = true)) {
+                        val len = f.length()
+                        if (f.delete()) freed += len
+                    }
+                }
+            }
+            val mb = String.format("%.1f", freed / (1024.0 * 1024.0))
+            activity.runOnUiThread {
+                android.widget.Toast.makeText(activity, "Cache cleared ($mb MB freed)", android.widget.Toast.LENGTH_SHORT).show()
             }
         }.start()
     }

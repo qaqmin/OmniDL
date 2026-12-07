@@ -60,6 +60,12 @@
             android:exported="false"
             android:theme="@style/Theme.UniversalDownloader" />
 
+        <!-- Settings screen -->
+        <activity
+            android:name=".SettingsActivity"
+            android:exported="false"
+            android:theme="@style/Theme.UniversalDownloader" />
+
         <!-- FileProvider: allow other apps to open downloaded files -->
         <provider
             android:name="androidx.core.content.FileProvider"
