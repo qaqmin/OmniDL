@@ -41,8 +41,9 @@ object AppPreferences {
 
     fun getProxyUrl(context: Context): String {
         val p = prefs(context)
-        val primary = p.getString(KEY_PROXY_URL, null)?.trim()
-        if (!primary.isNullOrEmpty()) return primary
+        if (p.contains(KEY_PROXY_URL)) {
+            return p.getString(KEY_PROXY_URL, "")?.trim() ?: ""
+        }
         val alt = p.getString(LEGACY_KEY_PROXY_URL, null)?.trim()
         if (!alt.isNullOrEmpty()) return alt
 
@@ -56,6 +57,12 @@ object AppPreferences {
     fun setProxyUrl(context: Context, url: String) {
         val cleaned = url.trim()
         prefs(context).edit()
+            .putString(KEY_PROXY_URL, cleaned)
+            .putString(LEGACY_KEY_PROXY_URL, cleaned)
+            .apply()
+        context.applicationContext
+            .getSharedPreferences(LEGACY_SETTINGS_PREFS, Context.MODE_PRIVATE)
+            .edit()
             .putString(KEY_PROXY_URL, cleaned)
             .putString(LEGACY_KEY_PROXY_URL, cleaned)
             .apply()

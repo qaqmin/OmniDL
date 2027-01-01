@@ -6,6 +6,7 @@ package com.min0777.universaldownloader
 
 import com.min0777.universaldownloader.download.AppPreferences
 import com.min0777.universaldownloader.download.DownloadQueueCore
+import com.min0777.universaldownloader.download.MediaStoreSaver
 import com.min0777.universaldownloader.download.TaskStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -147,5 +148,18 @@ class DownloadQueueCoreTest {
         assertEquals("", AppPreferences.sanitizeSubdir("  ..//\\\\  "))
         assertEquals("OmniDL", AppPreferences.sanitizeSubdir("/OmniDL\\"))
         assertEquals("cleanname", AppPreferences.sanitizeSubdir("clean:name*?<>|"))
+    }
+
+    @Test
+    fun testMediaStoreSaverSanitizeAndMimeTypes() {
+        assertEquals("video/mp4", MediaStoreSaver.mimeTypeForName("clip.mp4"))
+        assertEquals("video/x-matroska", MediaStoreSaver.mimeTypeForName("movie.MKV"))
+        assertEquals("video/webm", MediaStoreSaver.mimeTypeForName("stream.webm"))
+        assertEquals("audio/mpeg", MediaStoreSaver.mimeTypeForName("song.mp3"))
+        assertEquals("image/webp", MediaStoreSaver.mimeTypeForName("pic.webp"))
+
+        assertEquals("OmniDL_media", MediaStoreSaver.sanitizeFileName("   ...  "))
+        assertEquals("a_b_c", MediaStoreSaver.sanitizeFileName("a/b\\c"))
+        assertEquals("safe_name", MediaStoreSaver.sanitizeFileName("safe:name"))
     }
 }

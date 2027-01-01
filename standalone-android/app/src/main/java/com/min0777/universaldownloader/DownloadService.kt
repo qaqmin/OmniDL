@@ -43,6 +43,7 @@ import java.util.Locale
 class DownloadService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val consumerLock = Any()
 
     @Volatile
     private var consumerJob: Job? = null
@@ -168,24 +169,46 @@ class DownloadService : Service() {
     }
 
     private fun kickConsumer() {
-        if (consumerJob?.isActive == true) return
-        consumerJob = serviceScope.launch {
-            try {
-                while (isActive) {
-                    val next = DownloadRepository.nextQueued() ?: break
-                    activeTaskId = next.id
-                    val job = launch {
-                        executeTask(next)
+        synchronized(consumerLock) {
+            if (consumerJob?.isActive == true) return
+            consumerJob = serviceScope.launch {
+                try {
+                    while (isActive) {
+                        val next = DownloadRepository.nextQueued()
+                        if (next == null) {
+                            val shouldExit = synchronized(consumerLock) {
+                                if (DownloadRepository.nextQueued() == null) {
+                                    consumerJob = null
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            if (shouldExit) break
+                            continue
+                        }
+                        activeTaskId = next.id
+                        val job = launch {
+                            executeTask(next)
+                        }
+                        activeTaskJob = job
+                        job.join()
+                        activeTaskJob = null
+                        activeTaskId = null
                     }
-                    activeTaskJob = job
-                    job.join()
+                } finally {
                     activeTaskJob = null
                     activeTaskId = null
+                    val stillIdle = synchronized(consumerLock) {
+                        if (consumerJob == coroutineContext[Job]) {
+                            consumerJob = null
+                        }
+                        consumerJob == null && DownloadRepository.nextQueued() == null
+                    }
+                    if (stillIdle) {
+                        stopServiceGracefully()
+                    }
                 }
-            } finally {
-                activeTaskJob = null
-                activeTaskId = null
-                stopServiceGracefully()
             }
         }
     }
@@ -264,6 +287,7 @@ class DownloadService : Service() {
                         }
                         if (merged != null) {
                             DownloadRepository.addLog("✓ Ugoira merged: ${File(merged).name} (${File(merged).length() / 1024 / 1024}MB)")
+                            tempFiles.forEach { f -> if (f != merged) runCatching { File(f).delete() } }
                             MediaStoreSaver.saveToDownloads(applicationContext, merged, baseName, subdir)
                         } else {
                             DownloadRepository.addLog("⚠ Ugoira merge failed, kept ${tempFiles.size} frame images")

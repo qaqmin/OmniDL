@@ -39,10 +39,23 @@ object MediaStoreSaver {
         return "${base}_$n"
     }
 
+    fun sanitizeFileName(raw: String): String {
+        val cleaned = raw.trim()
+            .replace("..", "_")
+            .replace("/", "_")
+            .replace("\\", "_")
+            .replace(Regex("""[:*?"<>|\u0000-\u001F]"""), "_")
+            .trim('.')
+            .trim()
+        return cleaned.ifEmpty { "OmniDL_media" }
+    }
+
     fun mimeTypeForName(name: String): String {
         val lower = name.lowercase(Locale.ROOT)
         return when {
-            lower.endsWith(".mp4") || lower.endsWith(".mkv") || lower.endsWith(".webm") -> "video/mp4"
+            lower.endsWith(".mp4") -> "video/mp4"
+            lower.endsWith(".mkv") -> "video/x-matroska"
+            lower.endsWith(".webm") -> "video/webm"
             lower.endsWith(".m4a") -> "audio/mp4"
             lower.endsWith(".mp3") -> "audio/mpeg"
             lower.endsWith(".opus") -> "audio/opus"
@@ -71,10 +84,11 @@ object MediaStoreSaver {
         val safeSubdir = AppPreferences.sanitizeSubdir(customSubdir)
         return try {
             val realExt = tempFile.extension.lowercase(Locale.ROOT)
-            val nameWithType = if (realExt.isNotEmpty() && !displayName.endsWith(".$realExt", ignoreCase = true)) {
-                "$displayName.$realExt"
+            val safeDisplay = sanitizeFileName(displayName)
+            val nameWithType = if (realExt.isNotEmpty() && !safeDisplay.endsWith(".$realExt", ignoreCase = true)) {
+                "$safeDisplay.$realExt"
             } else {
-                displayName
+                safeDisplay
             }
             val mimeType = mimeTypeForName(nameWithType)
 
@@ -92,13 +106,20 @@ object MediaStoreSaver {
                 }
                 val uri = appCtx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                     ?: return tempPath
-                appCtx.contentResolver.openOutputStream(uri)?.use { out ->
-                    FileInputStream(tempFile).use { inp -> inp.copyTo(out) }
+                try {
+                    val outStream = appCtx.contentResolver.openOutputStream(uri)
+                        ?: throw IllegalStateException("Failed to open MediaStore output stream")
+                    outStream.use { out ->
+                        FileInputStream(tempFile).use { inp -> inp.copyTo(out) }
+                    }
+                    values.clear()
+                    values.put(MediaStore.Downloads.IS_PENDING, 0)
+                    appCtx.contentResolver.update(uri, values, null, null)
+                    tempFile.delete()
+                } catch (e: Exception) {
+                    runCatching { appCtx.contentResolver.delete(uri, null, null) }
+                    throw e
                 }
-                values.clear()
-                values.put(MediaStore.Downloads.IS_PENDING, 0)
-                appCtx.contentResolver.update(uri, values, null, null)
-                tempFile.delete()
                 if (safeSubdir.isNotEmpty()) {
                     "/sdcard/Download/$safeSubdir/$nameWithType"
                 } else {
