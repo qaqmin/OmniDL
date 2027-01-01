@@ -41,11 +41,11 @@ object MediaStoreSaver {
 
     fun sanitizeFileName(raw: String): String {
         val cleaned = raw.trim()
-            .replace("..", "_")
+            .replace("..", "")
             .replace("/", "_")
             .replace("\\", "_")
             .replace(Regex("""[:*?"<>|\u0000-\u001F]"""), "_")
-            .trim('.')
+            .trim('.', '_')
             .trim()
         return cleaned.ifEmpty { "OmniDL_media" }
     }
